@@ -1,0 +1,32 @@
+# 1 インスタンス(personal)分の Compose 定義(docs/DESIGN.md 7.3 節)。
+# このファイルは公開される。実際の設定と秘密はリポジトリの外に置き、パスは環境変数で受ける。
+#
+#   TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose up -d tsumugi-personal
+#
+# TSUMUGI_PERSONAL_DIR の中身(リポジトリの外。.env は 0600 にする):
+#   config.yaml  実際の設定(configs/personal.example.yaml を元に作る)
+#   .env         秘密(bot トークン、API キー、HMAC 鍵)
+# コンテナは非 root(uid 10001)で動く。config.yaml はそのユーザーが読める必要がある
+# (例: 所有者 root、グループ 10001、パーミッション 0640)。.env は compose が読むので 0600 でよい。
+# 未設定のときは起動しない(`:?`)。
+services:
+  tsumugi-personal:
+    image: tsumugi:latest
+    build: .
+    command: ["tsumugi", "run", "--config", "/config/config.yaml"]
+    env_file: ${TSUMUGI_PERSONAL_DIR:?set TSUMUGI_PERSONAL_DIR}/.env
+    volumes:
+      - ${TSUMUGI_PERSONAL_DIR:?set TSUMUGI_PERSONAL_DIR}/config.yaml:/config/config.yaml:ro
+      - tsumugi-personal-data:/data
+    restart: unless-stopped
+    # ポートは公開しない(Discord Gateway はアウトバウンド接続)
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  tsumugi-personal-data: {}

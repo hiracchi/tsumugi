@@ -1,0 +1,24 @@
+# 個人用の設定例(差分のみ)。ID はすべてダミー値。
+# 実際の設定はリポジトリの外(例: /etc/tsumugi/personal/config.yaml)に置くこと。
+version: 1
+instance: { name: personal, profile: personal, data_dir: /data, command_name: tg }
+adapters:
+  - { type: discord, token_env: PERSONAL_DISCORD_TOKEN, allow_dm: true }
+auth:
+  admins: [{ id: "discord:0000000000000000003", name: me }]
+  members: []
+approval:
+  allow_self_approval: true        # 本人が admin を兼ねるので L3 も自分で承認できる
+llm:
+  default_preset: fast
+  presets:
+    fast:  { provider: local-ollama, model: qwen3:14b }
+    cloud: { provider: gemini, model: gemini-3-flash, cloud: true, vision: true }
+  providers:
+    local-ollama: { kind: openai_compat, base_url: "http://localhost:11434/v1" }
+    gemini:       { kind: gemini, api_key_env: PERSONAL_GEMINI_API_KEY }
+  cloud_requires_admin_approval: false
+  allow_cloud_fallback: true       # personal/research は任意で有効にできる
+history: { isolation: user }
+audit: { hmac_key_env: PERSONAL_AUDIT_HMAC_KEY }
+bodylog: { retain_days: 90, notify_members: false }

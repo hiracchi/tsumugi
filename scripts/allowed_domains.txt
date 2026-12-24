@@ -1,0 +1,10 @@
+# 例や docs に書いてよいドメイン(example.com / example.org / example.net は常に許可)。
+# 書式: `ドメイン  # 理由`。サブドメインも許可する。理由のない行は check_examples.py が失敗する。
+# この変更は CODEOWNERS によりオーナーのレビュー必須。
+wikipedia.org      # policy/fetch_allowlist.yaml の許可ドメイン
+arxiv.org          # policy/fetch_allowlist.yaml の許可ドメイン
+doi.org            # policy/fetch_allowlist.yaml の許可ドメイン
+github.com         # policy/fetch_allowlist.yaml の許可ドメイン。リポジトリの URL にも使う
+docs.python.org    # policy/fetch_allowlist.yaml の許可ドメイン
+pypi.org           # policy/fetch_allowlist.yaml の許可ドメイン
+discord.com        # 設計上必要(Discord Developer Portal、API)

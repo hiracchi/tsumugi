@@ -1,0 +1,44 @@
+# コミット前の検査(docs/DESIGN.md 7.4 節)。
+# 有効にする: uv run pre-commit install
+# 全ファイルに実行: uv run pre-commit run --all-files
+# CI でも同じ検査(gitleaks、check_examples、ruff)を実行する(.github/workflows/ci.yml)。
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks # 設定: .gitleaks.toml
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+      - id: detect-private-key
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+
+  - repo: local
+    hooks:
+      - id: check-examples
+        name: ダミー値の検査(scripts/check_examples.py)
+        entry: uv run python scripts/check_examples.py
+        language: system
+        pass_filenames: true
+        # 全体の検査(configs/ に実設定が紛れていないか、など)のため、ファイルの有無に関わらず動かす
+        always_run: true
+      - id: forbid-secret-files
+        name: 秘密のファイル名(.env、*.pem、*.key)のコミット拒否
+        entry: 秘密になりうるファイルはコミットできません(リポジトリの外に置いてください)
+        language: fail
+        files: '(^|/)(\.env(\..*)?|[^/]*\.(pem|key))$'
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run ruff format --check
+        language: system
+        types: [python]

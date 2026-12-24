@@ -1,0 +1,82 @@
+# 研究室用(複数人)の設定例。ID・ホスト名はすべてダミー値。
+# 実際の設定はリポジトリの外(例: /etc/tsumugi/lab/config.yaml)に置くこと。
+version: 1
+instance:
+  name: lab
+  profile: lab                     # personal | research | lab。既定値のセットだけを切り替える
+  data_dir: /data                  # コンテナ内のパス。ホスト側は Compose のボリュームで分ける
+  command_name: tg                 # スラッシュコマンド名(既定 tg)
+
+adapters:
+  - type: discord
+    token_env: LAB_DISCORD_TOKEN
+    allowed_guilds: ["0000000000000000001"]
+    allowed_channels: ["0000000000000000002"]
+    allow_dm: false
+
+auth:                              # ロールは設定ファイルだけで決める(Discord のロールは見ない)
+  admins:                          # admin は member の権限を含む
+    - { id: "discord:0000000000000000003", name: alice }
+    - { id: "discord:0000000000000000005", name: carol }
+  members:
+    - { id: "discord:0000000000000000004", name: bob }
+
+approval:
+  allow_self_approval: false       # lab は false。L3 は依頼者以外の admin が必要
+  timeout_sec: 300
+  max_awaiting: 5
+
+llm:
+  default_preset: fast
+  presets:                         # 名前付きプリセット。手動で選ぶ(自動判断はしない)
+    fast:
+      provider: local-ollama
+      model: qwen3:14b
+    heavy:
+      provider: local-vllm
+      model: qwen3:72b
+      timeout_sec: 900
+    vision:
+      provider: local-vllm
+      model: qwen3-vl:32b
+      vision: true                 # 画像を扱えるモデル
+    cloud:
+      provider: gemini
+      model: gemini-3-flash
+      cloud: true                  # 外部へ送信される
+      vision: true
+  providers:
+    local-ollama: { kind: openai_compat, base_url: "http://llm.example.com:11434/v1" }
+    local-vllm:   { kind: openai_compat, base_url: "http://llm.example.com:8000/v1" }
+    gemini:       { kind: gemini, api_key_env: LAB_GEMINI_API_KEY }
+  cloud_requires_admin_approval: true   # cloud: true のプリセットは、admin が許可したタスクだけ
+  allow_cloud_fallback: false           # 自動フォールバックは lab では無効(固定)
+
+mcp:                               # 使うサーバーの定義だけ。承認レベルは policy/tool_levels.yaml で決まる
+  servers:
+    wikipedia:   { command: uvx, args: ["wikipedia-mcp"] }
+    duckduckgo:  { command: uvx, args: ["duckduckgo-mcp-server"] }
+    fetch:       { command: uvx, args: ["mcp-server-fetch"] }
+    filesystem:  { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
+    memory:      { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
+    code-interpreter: { scope: per_user, runner: sandbox }   # コンテナ内で実行
+
+queue:
+  max_concurrent: 1                # 既定 1。インスタンスごとに増やせる
+  max_pending_per_user: 3
+  task_timeout_sec: 1800
+
+history:
+  isolation: user_thread           # lab: ユーザー × スレッド単位。personal/research は user
+  limit: 20
+
+attachments:
+  max_bytes: 10485760
+  extra_extensions: [.pdb, .xyz, .log]   # 研究用の拡張子を追加
+
+audit:
+  retain_days: 365                 # 監査ログ(長期)
+  hmac_key_env: LAB_AUDIT_HMAC_KEY # 本文のハッシュ(HMAC-SHA256)に使う鍵の環境変数名
+bodylog:
+  retain_days: 90                  # 本文ログ(短期)。期限で自動削除
+  notify_members: true             # lab は true。記録していることをメンバーに知らせる

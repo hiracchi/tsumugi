@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions # Action は SHA で固定しているので、更新を追う
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
