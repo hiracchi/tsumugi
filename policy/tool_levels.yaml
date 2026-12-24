@@ -1,0 +1,32 @@
+version: 1
+# 書式: "<server>.<tool>": レベル。引数で変わるものは resolver を指定する(コード側の関数)。
+# 表にないものは L4。ワイルドカードは「読み取り専用と確認済みのサーバー全体」にだけ使う。
+# 注: M0 では読み込む実装はまだない(M1 の ToolLevels で実装する)。
+tools:
+  wikipedia.*:                 L0
+  filesystem.read_text_file:   L0
+  filesystem.list_directory:   L0
+  filesystem.directory_tree:   L0
+  filesystem.search_files:     L0
+  filesystem.get_file_info:    L0
+  filesystem.create_directory: L1
+  filesystem.move_file:        L1
+  filesystem.write_file:       { resolver: fs_write }      # 新規なら L1、既存ファイルの上書きなら L3
+  filesystem.edit_file:        L3
+  memory.read_graph:           L0
+  memory.search_nodes:         L0
+  memory.open_nodes:           L0
+  memory.create_entities:      L1
+  memory.add_observations:     L1
+  memory.create_relations:     L1
+  memory.delete_entities:      L2
+  memory.delete_observations:  L2
+  memory.delete_relations:     L2
+  duckduckgo.search:           L1
+  fetch.fetch:                 { resolver: fetch_url }     # 許可ドメイン内なら L1、外は L3、不正な URL は L4
+  sysinfo.get_status:          L0
+  code-interpreter.run:        L2
+  # M3 以降
+  ssh.exec:                    { resolver: ssh_command }   # 許可リスト内の読み取り系は L1、ほかは L3、ブラックリストは L4
+  sftp.download:               L1
+  sftp.upload:                 L3

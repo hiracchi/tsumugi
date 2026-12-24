@@ -1,0 +1,34 @@
+# 自分の研究用の設定例。ID・ホスト名はすべてダミー値。
+# personal とほぼ同じで、data_dir のボリューム、MCP の追加、LLM のプリセット(研究用 GPU サーバー)が違う。
+# 実際の設定はリポジトリの外(例: /etc/tsumugi/research/config.yaml)に置くこと。
+version: 1
+instance: { name: research, profile: research, data_dir: /data, command_name: tg }
+adapters:
+  - { type: discord, token_env: RESEARCH_DISCORD_TOKEN, allow_dm: true }
+auth:
+  admins: [{ id: "discord:0000000000000000003", name: me }]
+  members: []
+approval:
+  allow_self_approval: true
+llm:
+  default_preset: fast
+  presets:
+    fast:  { provider: gpu-ollama, model: qwen3:14b }
+    heavy: { provider: gpu-vllm, model: qwen3:72b, timeout_sec: 900 }
+    cloud: { provider: gemini, model: gemini-3-flash, cloud: true, vision: true }
+  providers:
+    gpu-ollama: { kind: openai_compat, base_url: "http://gpu.example.com:11434/v1" }
+    gpu-vllm:   { kind: openai_compat, base_url: "http://gpu.example.com:8000/v1" }
+    gemini:     { kind: gemini, api_key_env: RESEARCH_GEMINI_API_KEY }
+  cloud_requires_admin_approval: false
+  allow_cloud_fallback: false
+mcp:
+  servers:
+    wikipedia:  { command: uvx, args: ["wikipedia-mcp"] }
+    filesystem: { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
+    memory:     { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
+attachments:
+  extra_extensions: [.pdb, .xyz, .log]
+history: { isolation: user }
+audit: { hmac_key_env: RESEARCH_AUDIT_HMAC_KEY }
+bodylog: { retain_days: 90, notify_members: false }

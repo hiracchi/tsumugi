@@ -1,0 +1,59 @@
+# 実際の設定と秘密はリポジトリに入れない(docs/DESIGN.md 3.5 節)
+configs/*.yaml
+configs/*.yml
+!configs/*.example.yaml
+.env
+.env.*
+secrets/
+*.key
+*.pem
+
+# データ
+data/
+workspace/
+blobs/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+logs/
+
+# エージェント系ツールのローカル設定
+.claude/
+.codex/
+.gemini/
+.cursor/
+.aider*
+.opencode/
+.agents/
+.orca/
+.mcp.json
+CLAUDE.local.md
+AGENTS.local.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# エディタ、OS
+.vscode/
+.idea/
+.DS_Store

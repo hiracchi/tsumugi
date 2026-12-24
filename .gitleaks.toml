@@ -1,0 +1,19 @@
+# gitleaks の設定(docs/DESIGN.md 7.4 節)。
+# 既定のルールに、tsumugi 固有のルールを足す。誤検出の除外は、理由付きで最小限にする。
+title = "tsumugi gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "discord-bot-token"
+description = "Discord の bot トークン(3 つの部分を . でつないだ形式)"
+regex = '''[MNO][A-Za-z\d_-]{23,25}\.[\w-]{6}\.[\w-]{27,}'''
+keywords = ["."]
+
+# 除外(allowlist)は、現時点でなし。
+# 追加するときは、対象と理由を必ずコメントで書き、CODEOWNERS のレビューを受けること。
+# 例:
+# [[allowlists]]
+# description = "理由: ..."
+# paths = ['''path/to/file''']

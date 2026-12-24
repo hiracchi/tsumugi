@@ -1,0 +1,19 @@
+# 既定は、すべてオーナーのレビュー必須。
+*                          @hiracchi
+
+# 公開リポジトリの安全策。変更は必ずオーナーがレビューする
+# (ブランチ保護で「コードオーナーのレビューを必須」にする)。
+/.github/                  @hiracchi
+/policy/                   @hiracchi
+/scripts/                  @hiracchi
+/scripts/allowed_domains.txt @hiracchi
+/.gitleaks.toml            @hiracchi
+/.pre-commit-config.yaml   @hiracchi
+/.gitignore                @hiracchi
+/.dockerignore             @hiracchi
+/configs/                  @hiracchi
+/compose.yaml              @hiracchi
+/Dockerfile                @hiracchi
+/docs/                     @hiracchi
+/SECURITY.md               @hiracchi
+/LICENSE                   @hiracchi

@@ -1,0 +1,8 @@
+version: 1
+domains:                  # 完全一致、またはそのサブドメイン(全インスタンス共通。研究室固有のドメインは書かない)
+  - wikipedia.org
+  - arxiv.org
+  - doi.org
+  - github.com
+  - docs.python.org
+  - pypi.org

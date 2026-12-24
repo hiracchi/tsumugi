@@ -2,7 +2,7 @@
 
 Discord(Slack は後で追加可能)のチャットからリモート操作できる、AI エージェント bot です。
 
-> 状態: **設計書 v0.3 を確定した段階**の段階です。コードはまだありません。設計の詳細は [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
+> 状態: **M0(土台の整備)まで**です。設定の読み込みと検証、SQLite の保存と監査ログの最小実装、公開リポジトリの安全策、CI、Docker があります。チャットボットとしてはまだ動きません(M1 で実装します)。設計の詳細は [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
 
 ## 目的
 
@@ -60,9 +60,36 @@ tsumugi/
 4. M3: lab 向けの強化、code-interpreter のコンテナ実行、SSH/SFTP
 5. M4 以降: 研究用ツール(ジョブ投入、git、論文検索など)の追加など
 
+## 開発
+
+Python 3.12 以上と [uv](https://docs.astral.sh/uv/) が必要です。
+
+```
+uv sync                                  # 依存のインストール
+uv run pre-commit install                # コミット前の検査(gitleaks、ダミー値の検査、ruff)を有効にする
+uv run pytest --cov                      # テスト
+uv run ruff check . && uv run ruff format --check .
+uv run mypy                              # 型検査
+uv run python scripts/check_examples.py  # ダミー値の検査(CI と同じ)
+```
+
+**実際の設定と秘密は、リポジトリに入れないでください。** `configs/*.example.yaml`(ダミー値)を元に、
+リポジトリの外(例: `/etc/tsumugi/<instance>/config.yaml`、`.env`)へ作ります。
+万一入ってしまったときは [docs/INCIDENT.md](docs/INCIDENT.md) の手順に従います。脆弱性の報告は [SECURITY.md](SECURITY.md) を参照してください。
+
+### Docker Compose
+
+```
+TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose up -d tsumugi-personal
+```
+
+`TSUMUGI_PERSONAL_DIR` の中に、`config.yaml`(実際の設定)と `.env`(秘密)を置きます。
+コンテナは非 root(uid 10001)で動くので、`config.yaml` はそのユーザーが読める必要があります(例: グループ 10001、`0640`)。
+M0 の `tsumugi run` は、設定の検証とマイグレーションだけ行って終了します(チャット機能は M1)。
+
 ## ライセンス
 
-MIT(`LICENSE` は M0 で追加します)。
+[MIT](LICENSE) です。Copyright (c) 2026 hiracchi。
 
 ## 未決事項
 
