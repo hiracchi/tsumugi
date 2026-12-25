@@ -12,8 +12,8 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tsumugi.config.profiles import Profile, apply_profile_defaults
+from tsumugi.core.types import is_valid_principal
 
-_PRINCIPAL_RE = re.compile(r"^[a-z][a-z0-9_-]*:[A-Za-z0-9_.-]+$")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 EnvName = Annotated[str, StringConstraints(pattern=_ENV_NAME_RE.pattern)]
@@ -46,7 +46,7 @@ class PrincipalEntry(_Base):
 
     @model_validator(mode="after")
     def _check_id(self) -> Self:
-        if not _PRINCIPAL_RE.match(self.id):
+        if not is_valid_principal(self.id):
             raise ValueError(f"主体 ID は `<基盤>:<ID>` の形式で書いてください: {self.id!r}")
         return self
 

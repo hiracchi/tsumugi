@@ -1,6 +1,6 @@
 """コマンドラインの入口: `tsumugi check-config|migrate|audit verify|run`。
 
-M0 では `run` は未実装(設定の検証と DB の準備だけ行って終了する)。M1 で core を組み立てる。
+`run` はまだ未実装(設定と policy の検証、DB の準備、期限切れの削除だけ行って終了する)。
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from pathlib import Path
 
 from tsumugi.config.loader import ConfigError, DataDirLock, LoadedConfig, load_config
 from tsumugi.core.audit import AuditLog
+from tsumugi.core.bodylog import BodyLog
+from tsumugi.core.policy import check_mcp_config, load_tool_levels
 from tsumugi.core.store.db import Store
 
 DB_NAME = "tsumugi.db"
@@ -20,6 +22,7 @@ DB_NAME = "tsumugi.db"
 
 def _load(args: argparse.Namespace) -> LoadedConfig:
     loaded = load_config(args.config)
+    check_mcp_config(loaded.config, load_tool_levels())
     for w in loaded.warnings:
         print(f"警告: {w}", file=sys.stderr)
     return loaded
@@ -30,16 +33,40 @@ async def _migrate(loaded: LoadedConfig) -> list[int]:
         return store.applied_migrations
 
 
+def _audit_log(loaded: LoadedConfig, store: Store) -> AuditLog:
+    cfg = loaded.config
+    return AuditLog(
+        store,
+        instance=cfg.instance.name,
+        hmac_key=loaded.env[cfg.audit.hmac_key_env].encode("utf-8"),
+        retain_days=cfg.audit.retain_days,
+    )
+
+
+async def _prepare(loaded: LoadedConfig) -> list[int]:
+    """DB を用意し、期限切れの監査ログと本文ログを削除する。"""
+    cfg = loaded.config
+    admins = {p.id for p in cfg.auth.admins}
+    async with await Store.open(cfg.instance.data_dir / DB_NAME) as store:
+        audit = _audit_log(loaded, store)
+        bodylog = await BodyLog.open(
+            cfg.instance.data_dir,
+            audit=audit,
+            is_admin=admins.__contains__,
+            retain_days=cfg.bodylog.retain_days,
+        )
+        try:
+            await bodylog.purge_expired()
+            await audit.purge_expired()
+        finally:
+            await bodylog.close()
+        return store.applied_migrations
+
+
 async def _audit_verify(loaded: LoadedConfig) -> int:
     cfg = loaded.config
     async with await Store.open(cfg.instance.data_dir / DB_NAME) as store:
-        audit = AuditLog(
-            store,
-            instance=cfg.instance.name,
-            hmac_key=loaded.env[cfg.audit.hmac_key_env].encode("utf-8"),
-            retain_days=cfg.audit.retain_days,
-        )
-        report = await audit.verify_report()
+        report = await _audit_log(loaded, store).verify_report()
     if report.ok:
         print(f"監査ログの検証: OK({report.checked} 行、先頭ハッシュ {report.head_hash})")
         return 0
@@ -51,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tsumugi")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, help_ in (
-        ("run", "インスタンスを起動する(M0 では未実装)"),
+        ("run", "インスタンスを起動する(未実装)"),
         ("check-config", "設定を検証する"),
         ("migrate", "DB のマイグレーションを適用する"),
     ):
@@ -79,9 +106,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "audit":
                 return asyncio.run(_audit_verify(loaded))
             # run
-            applied = asyncio.run(_migrate(loaded))
+            applied = asyncio.run(_prepare(loaded))
             print(f"適用したマイグレーション: {applied or 'なし'}")
-            print("tsumugi run は M0 では未実装です(M1 で実装します)", file=sys.stderr)
+            print("tsumugi run はまだ未実装です(M1 で実装します)", file=sys.stderr)
             return 2
     except ConfigError as e:
         print(f"エラー: {e}", file=sys.stderr)

@@ -1,6 +1,7 @@
 # tsumugi 設計書(v0.3)
 
 - 状態: v0.3(オーナーの決定を反映して確定。**リポジトリは公開、ライセンスは MIT**。9.2 節の未決事項は現時点でなし。9.3 節の仮置き点はオーナーが採用済み)
+- 改訂(2026-12-25): M1 の安全まわりの実装を反映。`move_file` の上書きは L3、DM での承認資格、memory の検索語はハッシュのみ、`core/gate.py` と `core/policy.py` の追加、`/tg model` の変更は admin のみ、など。実装レビューを受けて、主体 ID の形式、引数の受け付け条件、承認の期限と取り消し、ワークスペースの直列化、シェル検査と接続先の拒否を具体化。
 - 参照元(読み取りのみ):
   - `aoi-project`: 土台にする。MCP クライアント管理、LLM のツール呼び出しループ(Ollama/Gemini)、タスクキュー、`run.sh`、`/model` 切替、添付取り込み、`prompts.yaml`。
   - `my-discord-chatbot`: 移植元。RBAC、承認ボタン(`ConfirmView`)、`validator.py` の安全検査、監査ログ、履歴/設定の永続化、LLM フォールバック、`ssh_executor`。
@@ -70,6 +71,7 @@
 | コンポーネント | 責務 | 由来 |
 |---|---|---|
 | `Dispatcher` | Adapter から届いた `InboundMessage` を、認可 → コマンド解釈 → キュー投入の順に処理する。 | 新規 |
+| `ToolGate` | ツールを実行する唯一の入口。レベルの解決、通知、承認、実行直前の再判定、監査、本文ログをまとめて行う。`AgentLoop` は MCP を直接呼ばない。 | 新規 |
 | `Authorizer` | 主体(ユーザー)の許可、ロール(admin / member)、コマンドの権限を判定する。 | my-discord-chatbot の RBAC を一般化 |
 | `ToolLevels` | ツール呼び出しを承認レベル(L0〜L4)に解決する。引数に依存するツール(fetch、write_file、SSH)は resolver で判定する。一覧にないものは L4。 | 新規 |
 | `ApprovalService` | レベルに応じて、通知(L1)、本人確認(L2)、admin 承認(L3)を行う。承認者の資格判定、DM 通知、タイムアウトを扱う。 | `ConfirmView` を一般化 |
@@ -157,7 +159,7 @@ Adapter は「基盤との入出力」だけを担う。認可、キュー、LLM
   - ユーザーごとの分離の仕組み(5 章)
   - 監査 2 層の仕組み(4.4 節)
 
-  共通の表を変えるときは、リポジトリで変更してレビューし、全インスタンスを再デプロイする。
+  共通の表を変えるときは、リポジトリで変更してレビューし、全インスタンスを再デプロイする。表の場所は、設定や環境変数では差し替えられない(ソースの作業ツリーの `policy/`、なければイメージ内の `/app/policy`)。
 
 ### 3.2 設定ファイルの例
 
@@ -299,6 +301,7 @@ bodylog: { retain_days: 90, notify_members: false }
 - `profile: lab` で `allow_cloud_fallback: true`、または `allow_self_approval: true`。
 - `policy/tool_levels.yaml` が読めない、または不正。
 - `mcp.servers` のサーバーが、レベル表に 1 つも載っていない(使えるツールが 0 件)。
+- 分離が崩れる MCP の設定: filesystem、memory、code-interpreter が `scope: per_user` でない。filesystem の起動が `npx [-y] @modelcontextprotocol/server-filesystem[@版] ${user_workspace}`(または `mcp-server-filesystem ${user_workspace}`)の形でない(許可ディレクトリを `${user_workspace}` だけにするため)。memory の `MEMORY_FILE_PATH` が `${user_memory_file}` でない。code-interpreter が `runner: sandbox` でない。`scope: shared` のサーバーがユーザー別のパスを使う。
 
 次の場合は**警告**を出す。
 
@@ -342,10 +345,10 @@ bodylog: { retain_days: 90, notify_members: false }
 
 ### 4.1 認可モデル
 
-- **主体**: `"<基盤>:<ID>"`。
+- **主体**: `"<基盤>:<ID>"`。基盤名は英小文字で始まる英小文字、数字、`-`(`_` は不可)。ID は英数字と `_` `.` `-` の 1〜64 文字。設定の検証と認可で同じ定義を使う。
 - **許可リスト方式**: `auth.admins` と `auth.members` に書かれたユーザーだけが利用できる。リストにいない人には、何も実行せず、短い拒否応答だけを返す(またはまったく応答しない。設定で選べる)。
 - **ロール**: `admin` と `member` の 2 つ(設定ファイルだけで決める。Discord のロールは参照しない)。`admin` は `member` の権限を含む。ロールが決めるのは「使えるコマンド」と「L3 の承認者になれるか」だけ。**ツールを使えるかどうかは、ロールではなく承認レベルで決まる**。
-- **チャンネル制限**: 許可したチャンネル(と DM の可否)でだけ受け付ける。
+- **チャンネル制限**: 許可したチャンネル(と DM の可否)でだけ受け付ける。`allowed_guilds` か `allowed_channels` が空なら、サーバー内の投稿はすべて拒否する(DM を許可していれば DM だけで使える)。
 - **判定の順序**: ① 基盤とチャンネル → ② ユーザーの許可 → ③ コマンドの権限 → ④(実行中に)ツールの承認レベル。
 - 拒否は常に監査ログに残す。
 
@@ -365,15 +368,17 @@ bodylog: { retain_days: 90, notify_members: false }
 - レベル表に載っていないツールは **L4**。新しい MCP サーバーやそのツールは、レベルを明示するまで使えない。
 - インスタンスごとに違うのは、承認まわりでは `admins`(だれが L3 を承認できるか)と `allow_self_approval`(personal・research は true、lab は false)だけ。
 - `allow_self_approval: true` のインスタンスでは、admin が依頼者のときは本人が L3 を承認できる(実質 L2 と同じ)。依頼者が member のときは、別の admin が承認する。
+- **DM のタスク**では、承認ボタンを依頼者しか見られないので、資格者は依頼者本人だけとする。L3 は、依頼者が admin で `allow_self_approval: true` の場合だけ承認でき、それ以外は「承認者がいない」として拒否し、admin 全員に DM する。
+- 承認者に数えるのは、依頼者と同じ基盤の admin だけ。
 
 #### ツールのレベル表(全インスタンス共通)
 
 | レベル | ツール |
 |---|---|
 | **L0** | wikipedia(全ツール)<br>filesystem の読み取り系: `read_text_file`、`list_directory`、`directory_tree`、`search_files`、`get_file_info`<br>memory の読み取り: `read_graph`、`search_nodes`、`open_nodes`<br>サーバーの状態(CPU・GPU・メモリ。tsumugi 内蔵の `sysinfo` ツール) |
-| **L1** | duckduckgo 検索<br>fetch(全インスタンス共通の許可ドメインリスト内。**リスト外の URL は L3**)<br>filesystem: `write_file` の**新規作成**、`create_directory`、`move_file`<br>memory の書き込み: `create_entities`、`add_observations`、`create_relations`<br>SSH の読み取り系コマンド(許可リスト内。M3 以降)<br>SFTP ダウンロード(M3 以降) |
+| **L1** | duckduckgo 検索<br>fetch(全インスタンス共通の許可ドメインリスト内。**リスト外の URL は L3**)<br>filesystem: `write_file` の**新規作成**、`create_directory`、`move_file`(**移動先がない場合**)<br>memory の書き込み: `create_entities`、`add_observations`、`create_relations`<br>SSH の読み取り系コマンド(許可リスト内。M3 以降)<br>SFTP ダウンロード(M3 以降) |
 | **L2** | code-interpreter(コンテナ内で実行)<br>memory の削除: `delete_entities`、`delete_observations`、`delete_relations` |
-| **L3** | filesystem: `edit_file`、`write_file` の**上書き**<br>SSH の読み取り系以外のコマンド(M3 以降)<br>SFTP アップロード(M3 以降)<br>fetch の許可ドメイン外の URL |
+| **L3** | filesystem: `edit_file`、`write_file` の**上書き**、`move_file` の**移動先が存在する場合**<br>SSH の読み取り系以外のコマンド(M3 以降)<br>SFTP アップロード(M3 以降)<br>fetch の許可ドメイン外の URL |
 | **L4** | 上記にないすべてのツール(例: filesystem の `read_multiple_files`、`read_media_file`、`list_allowed_directories`。必要になったときに、レベルを決めて表に追加する) |
 
 研究用ツール(ジョブ投入、git、論文検索など)は、**M3 完了後に、利用状況を見て決める**(8 章の M4 以降の候補)。追加するときは、そのツールのレベルを表に書く。
@@ -409,7 +414,7 @@ tools:
   filesystem.search_files:     L0
   filesystem.get_file_info:    L0
   filesystem.create_directory: L1
-  filesystem.move_file:        L1
+  filesystem.move_file:        { resolver: fs_move }       # 移動先がなければ L1、あれば L3
   filesystem.write_file:       { resolver: fs_write }      # 新規なら L1、既存ファイルの上書きなら L3
   filesystem.edit_file:        L3
   memory.read_graph:           L0
@@ -431,7 +436,9 @@ tools:
   sftp.upload:                 L3
 ```
 
+- **引数の受け付け**: JSON として一意に表せない値、対になっていないサロゲート、32 段を超える入れ子は、解決の前に L4 として監査に残して拒否する。
 - **resolver の原則**: 判定できない、解析に失敗した、想定外の引数がある場合は、**より高いレベル(判定不能なら L4)** に倒す。
+- **レベルの下限**: 表の誤りで承認が外れないように、書き込み・実行系のツールはコード側にも下限を持つ。下限より緩い表は、起動を拒否する。表のキーの重複と、読み取り専用と確認済みでないサーバーのワイルドカードも拒否する。
 - **レビュー指摘(承認の漏れ)への対応**: v0.1 の `filesystem.write_*` だけの規則では、`edit_file`・`move_file`・`create_directory` が承認の対象から漏れ、personal の `"*": allow` では SSH も承認なしで通っていた。v0.2 では、(1) ツールごとに 1 つのレベルを割り当て、(2) 一覧にないものを L4 とし、(3) `"*": allow` に当たる規則を作れなくしたことで解消している。
 - **MCP サーバーの更新対策**: ワイルドカード(`wikipedia.*`)は、サーバーが更新されて新しいツールが増えたときに自動で許可されてしまう。バージョンを固定し(3.4 節の警告)、起動時に「公開されているツール一覧」と「レベル表」を突き合わせてログに出す。書き込み系のサーバーにはワイルドカードを使わず、ツール名を 1 つずつ書く。
 
@@ -439,9 +446,11 @@ tools:
 
 | ツール | 判定 |
 |---|---|
-| `fetch.fetch` | URL を解析し、①スキームは `https` のみ ②IP アドレスの直接指定、ローカル/プライベートアドレス、ユーザー情報付き URL は L4 ③ホスト名が共通の許可ドメインリストに一致(完全一致、またはリストにある親ドメインのサブドメイン)なら L1 ④それ以外は L3。リダイレクトは、**リダイレクト先ごとに同じ判定をやり直す**(許可ドメインから外へのリダイレクトで抜けられないようにする。MCP の fetch サーバーにリダイレクトの自動追従を任せず、tsumugi 側のラッパーで検査する)。クエリ文字列と URL の長さに上限を設け、データを URL に載せて外へ出すのを難しくする。 |
-| `filesystem.write_file` | 呼び出し時点で、ユーザーの作業ディレクトリに対象ファイルが**存在しなければ L1**、存在すれば L3。承認後の実行の直前にもう一度判定し、**判定時と実行時でレベルが上がっていたら、承認をやり直す**(承認待ちのあいだにファイルが作られた場合の対策)。 |
-| `ssh.exec`(M3 以降) | ① `SafetyChecker` のブラックリスト、危険パターン、コマンド置換に該当すれば L4 ②パイプ、`&&`、`;` で分割した各セグメントが、すべて `policy/ssh_readonly.yaml`(読み取り系の許可リスト)に一致すれば L1 ③それ以外は L3。 |
+| `fetch.fetch` | URL を解析し、①スキームは `https` のみ(URL は 2000 文字、クエリは 500 文字まで。超えたら L4。443 以外のポートは L3)②IP アドレスの直接指定、ローカル/プライベートアドレス、ユーザー情報付き URL は L4 ③ホスト名が共通の許可ドメインリストに一致(完全一致、またはリストにある親ドメインのサブドメイン)なら L1 ④それ以外は L3。リダイレクトは、**リダイレクト先ごとに同じ判定をやり直す**(許可ドメインから外へのリダイレクトで抜けられないようにする。MCP の fetch サーバーにリダイレクトの自動追従を任せず、tsumugi 側のラッパーで検査する)。承認なしで追うリダイレクトは、行き先が L1 の場合だけ。それ以外は追わずに、新しい呼び出しとして判定する。長さの上限は、データを URL に載せて外へ出すのを難しくするため。名前解決の結果は、グローバルでないアドレスと、IPv4 を埋め込む IPv6(NAT64、6to4、Teredo、IPv4-mapped など)を拒否する。 |
+| `filesystem.write_file` | 呼び出し時点で、ユーザーの作業ディレクトリに対象ファイルが**存在しなければ L1**、存在すれば L3。承認後の実行の直前にもう一度判定し、**判定時と実行時でレベルが上がっていたら、承認をやり直す**(承認待ちのあいだにファイルが作られた場合の対策)。同じユーザーの filesystem の書き込みと `code-interpreter.run` は直列に実行し、再判定と実行の間に割り込まれないようにする。 |
+| `filesystem.move_file` | 移動先が**存在しなければ L1**、存在すれば L3(サーバーの実装によっては上書きになり、`write_file` の上書きの承認を迂回できるため)。`write_file` と同じく、実行の直前にもう一度判定する。 |
+| filesystem の全ツール | パスは作業ディレクトリ基準の絶対パスに正規化してから、判定、承認、実行する。作業ディレクトリの外、`..`、`~`、配下のシンボリックリンク、想定外の引数は L4。 |
+| `ssh.exec`(M3 以降) | ① `SafetyChecker` のブラックリスト、危険パターン、コマンド置換に該当すれば L4 ②パイプ、`&&`、`;` で分割した各セグメントが、すべて `policy/ssh_readonly.yaml`(読み取り系の許可リスト)に一致すれば L1 ③それ以外は L3。M3 で実装するまでは、常に L4。 |
 
 #### 承認のフロー
 
@@ -449,20 +458,24 @@ tools:
 2. `ToolLevels.resolve` がレベルを返す(結果は監査に記録する)。
 3. レベルに応じて:
    - **L2**: 依頼者本人にだけ承認ボタンを出す。本人以外が押しても無効。
-   - **L3**: **資格のある承認者** = `admins`(`allow_self_approval: false` なら、依頼者を除く)。資格者がいれば、その人たちが押せるボタンを出す。資格者が 0 人なら、**実行を拒否**し(LLM には「承認できる admin がいない」と返す)、**admin 全員に DM で通知**する(タスクの依頼者、ツール名、引数の要約を含む。DM が送れない場合は、チャンネルでメンションする。同じ内容の通知を短時間に連発しない)。
-4. 承認ボタンには、**ツール名、レベル、引数(長いものは省略)、依頼者、要約**を表示する。コードを実行する code-interpreter は、**実行するコードの全文(または先頭と末尾)**を表示する。
+   - **L3**: **資格のある承認者** = `admins`(`allow_self_approval: false` なら、依頼者を除く)。資格者がいれば、その人たちが押せるボタンを出す。資格者が 0 人なら、**実行を拒否**し(LLM には「承認できる admin がいない」と返す)、**admin 全員に DM で通知**する(タスクの依頼者、ツール名、引数の要約を含む。DM が送れない場合は、チャンネルでメンションする。同じ内容の通知を短時間に連発しない)。通知は 10 分間に、同じ内容は 1 回、依頼者ごとに 5 回まで。DM のタスクでは、DM が送れなくてもチャンネルでの代替はしない(admin に届かないため)。
+4. 承認ボタンには、**ツール名、レベル、引数(長いものは省略)、依頼者、要約**を表示する。引数の名前に含まれる改行や制御文字は、見える形にする(偽の行を足せないようにする)。コードを実行する code-interpreter は、**実行するコードの全文(または先頭と末尾)**を表示する。
 5. 承認は**その 1 回の呼び出しにだけ有効**で、引数のハッシュに結び付ける。承認後に引数が変わったら無効。
-6. タイムアウト(既定 300 秒)、拒否は実行しない。
+6. タイムアウト(既定 300 秒)、拒否は実行しない。期限は core でも確かめ、Adapter が期限後に承認を返しても timeout にする。タスクの取り消しを Adapter が握りつぶしても、実行しない。
 7. 承認の要求、結果、承認者はすべて監査ログに残す。
+
+L1 の通知に失敗した場合は実行せず、実行しなかったことを監査ログに残す。
 
 ### 4.3 シェル系の追加検査
 
 SSH などシェルに渡す文字列は、レベルの判定とは別に `SafetyChecker`(`validator.py` の移植)を通す。
 
 - ブラックリスト(`sudo`、`shutdown`、`reboot`、`dd`、`mkfs`、`systemctl` など)は許可リストより優先して拒否(L4)。
-- 危険パターン(`rm -rf` 系、デバイスへの `dd`、フォークボム)を正規表現で拒否(L4)。
+- 危険パターン(`rm -rf` 系、デバイスへの `dd`、フォークボム)を正規表現で拒否(L4)。元の文字列と、引用符を解いた後の語の両方を調べる。
+- リダイレクトで始まるコマンド(前に fd 番号があるものを含む)と、`$'...'`・`$"..."` の引用は拒否する(L4)。
 - `|`、`&&`、`||`、`;` で分割して、各セグメントを個別に検査する。
 - コマンド置換(`` ` ``、`$()`)は即ブロック(L4)。
+- 移植元より厳しくし、改行と制御文字、先頭の環境変数の代入、別のコマンドを起動するもの(`env`、`bash`、`xargs` など)も拒否する(L4)。リダイレクトを含むものは、読み取り系として扱わない。
 - 読み取り系の許可リストに載っていても、機密ファイルの読み取り(秘密鍵、`.env` など)を避けるため、**パスのブラックリスト**も併用する(M3 の設計時に詳細化)。
 
 ### 4.4 監査(2 層)
@@ -476,14 +489,14 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
   - 時刻、インスタンス名、主体(基盤付き ID と `name`)、チャンネル、タスク ID
   - イベント種別: `access_denied`、`task_submitted`、`tool_call`、`approval_requested`、`approval_granted`、`approval_denied`、`approval_timeout`、`approval_unavailable`、`task_cancelled`、`config_changed`、`llm_preset_used`、`cloud_llm_approved`、`bodylog_viewed` など
   - ツール名、**承認レベル**、**承認者**、結果の状態(成功、失敗、拒否、タイムアウト)、所要時間
-  - **平文で残すもの**: ツールの引数のうち**対象を示すもの**(ファイルのパス、URL、SSH コマンド、検索クエリ)
-  - **ハッシュで残すもの**: 人の入力本文、LLM の回答、書き込む内容、実行するコード
+  - **平文で残すもの**: ツールの引数のうち**対象を示すもの**(ファイルのパス、URL、SSH コマンド、外部へ送る検索クエリ)
+  - **ハッシュで残すもの**: 人の入力本文、LLM の回答、書き込む内容、実行するコード、memory の検索語(外部へ出ず、個人の内容が入りやすいため。全文は本文ログに残る)
   - 添付は、ファイル名、サイズ、ハッシュだけ
 - **ハッシュの作り方**: 短い入力は、通常の SHA-256 だと総当たりで元の文が推測できるため、インスタンスごとの秘密鍵(`audit.hmac_key_env`)を使った **HMAC-SHA256** にする(9.3 節。採用済み)。
 - **ハッシュチェーン**: 各行に `prev_hash` を持たせ、`hash = SHA256(prev_hash || 行の正規化した内容)` とする。途中の行の改ざん、削除を検出できる。`tsumugi audit verify` で検証する。
 - **保存期間の整理**: 期限を過ぎた行を削除するときは、削除した最後の行のハッシュを「チェックポイント」行として残し、以降のチェーンが検証できるようにする。
 - 先頭ハッシュを外部(別ホスト、JSON Lines の外部出力など)に定期的に出力できるようにする(DB ごと差し替えられた場合の検知用。オプション)。
-- 秘密情報(トークン、API キー)は書かない。SSH コマンドや URL に秘密が含まれる可能性があるため、既知のパターンはマスクする。
+- 秘密情報(トークン、API キー)は書かない。SSH コマンドや URL に秘密が含まれる可能性があるため、既知のパターンはマスクする。長い値は、マスクしてから切り詰める。
 
 #### 層 2: 本文ログ(短期、既定 90 日で自動削除)
 
@@ -541,6 +554,7 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
 
 - インスタンスごとに、`<data_dir>/tsumugi.db`(キュー、履歴、設定、承認、監査ログ)と、`<data_dir>/bodylog.db`(本文ログ)を使う。WAL モードにして、外部キーを有効にする。
 - アクセスは `Store` 層に集約し、`aiosqlite` を使う。
+- 書き込みの途中でタスクが取り消されても、接続はトランザクションの外に戻す(BEGIN、COMMIT、ROLLBACK は完了を待ってから、取り消しを呼び出し元に伝える)。
 - マイグレーションは**自前の簡単なもの**:`migrations/0001_init.sql` のように番号付きの SQL ファイルを置き、`schema_meta.version` と比較して、未適用のものを順に、1 つのトランザクションで適用する。ダウングレードは行わない。起動時に自動で適用し、`tsumugi migrate` でも実行できる。適用前にバックアップを取る。
 - バックアップは、オンラインバックアップ API で取る(運用手順は M3)。
 
@@ -636,6 +650,9 @@ tsumugi/
 │   │   ├── auth.py                  # Authorizer(ユーザー、ロール、コマンド)
 │   │   ├── levels.py                # ToolLevels と resolver(fetch / fs_write / ssh)
 │   │   ├── approval.py              # ApprovalService
+│   │   ├── gate.py                  # ToolGate(ツール実行の唯一の入口)
+│   │   ├── policy.py                # policy/ の読み込みと、mcp.servers との突き合わせ
+│   │   ├── isolation.py             # ユーザーごとのパスと履歴の分離単位
 │   │   ├── safety.py                # SafetyChecker(validator.py の移植)
 │   │   ├── queue.py                 # TaskQueue(awaiting_approval のスロット解放を含む)
 │   │   ├── agent.py                 # AgentLoop
@@ -655,7 +672,8 @@ tsumugi/
 │   │   └── store/
 │   │       ├── db.py                # aiosqlite の接続、トランザクション
 │   │       ├── migrate.py           # 自前のマイグレーション
-│   │       ├── migrations/          # 0001_init.sql ...
+│   │       ├── migrations/          # 0001_init.sql ...(tsumugi.db)
+│   │       ├── bodylog_migrations/  # 0001_init.sql ...(bodylog.db)
 │   │       └── repos.py
 │   └── adapters/
 │       ├── base.py                  # Adapter Protocol
@@ -708,12 +726,24 @@ class InboundMessage:
     attachments: list[Attachment] = field(default_factory=list)
     command: str | None = None                # /tg のサブコマンド("ai", "queue", ...)
     args: dict[str, Any] = field(default_factory=dict)   # preset など
+    guild_id: str | None = None               # 許可ギルドとの照合に使う
+    is_dm: bool = False
 
 @dataclass(frozen=True)
 class ToolCall:
     server: str
     name: str                                 # "filesystem.write_file"
     arguments: dict[str, Any]
+
+@dataclass(frozen=True)
+class ToolContext:                            # ツール呼び出しを行うタスクの文脈
+    task_id: str
+    requester: PrincipalId
+    platform: str
+    channel_id: str
+    thread_id: str | None = None
+    cloud: bool = False
+    is_dm: bool = field(kw_only=True)         # DM では、承認の資格者は依頼者本人だけ
 
 @dataclass(frozen=True)
 class MessageRef:
@@ -739,6 +769,7 @@ class Adapter(Protocol):
     async def request_approval(self, channel_id: str, request: "ApprovalRequest", *,
                                eligible: frozenset[PrincipalId],
                                thread_id: str | None = None) -> "ApprovalResult": ...
+    def mention(self, principal: PrincipalId) -> str: ...
 
 class InboundHandler(Protocol):
     async def __call__(self, msg: InboundMessage) -> None: ...
@@ -752,7 +783,8 @@ class LevelDecision:
     reason: str                               # 監査用("fetch: domain not in allowlist" など)
 
 class ToolLevels:
-    def resolve(self, call: ToolCall, *, workspace: "Path", context: "ResolveContext") -> LevelDecision: ...
+    def normalize(self, call: ToolCall, *, workspace: "Path") -> ToolCall: ...   # パスを絶対パスにする
+    def resolve(self, call: ToolCall, *, workspace: "Path") -> LevelDecision: ...
     # 表にない → L4。resolver が失敗 → L4(または上位のレベル)
     def known_tools(self) -> set[str]: ...
 
@@ -773,9 +805,13 @@ class ApprovalResult:
     approver: PrincipalId | None
 
 class ApprovalService:
-    def eligible_approvers(self, level: Level, requester: PrincipalId) -> frozenset[PrincipalId]: ...
+    def eligible_approvers(self, level: Level, requester: PrincipalId, *, platform: str,
+                           is_dm: bool) -> frozenset[PrincipalId]: ...
     # L2: {requester} / L3: admins(allow_self_approval が false なら requester を除く)
-    async def handle(self, adapter: Adapter, channel_id: str, req: ApprovalRequest) -> ApprovalResult: ...
+    # DM では、そのうち requester だけ
+    async def handle(self, adapter: Adapter, context: ToolContext, req: ApprovalRequest, *,
+                     slots: "TaskSlots | None" = None) -> ApprovalResult: ...
+    def consume(self, approval_id: str, call: ToolCall, *, context: ToolContext, level: Level) -> bool: ...
     # L3 で資格者が空 → "unavailable" を返し、admin 全員に send_dm
 ```
 
@@ -863,7 +899,7 @@ class BodyLog:
 | `/tg cancel <id>` | 待機中・承認待ちのタスクを取り消す(自分のものだけ。admin は全員分) | member / admin |
 | `/tg defer <id>` | 待機中のタスクを末尾へ | member / admin |
 | `/tg kill` | 実行中のタスクを強制終了 | admin |
-| `/tg model [<preset>]` | 既定プリセットの確認と変更(`/tg model heavy`) | personal/research: 本人、lab: admin |
+| `/tg model [<preset>]` | 既定プリセットの確認と変更(`/tg model heavy`) | 確認: member、変更: admin(全プロファイル) |
 | `/tg history clear` | 自分の履歴を削除 | member |
 | `/tg bodylog <task_id>` | 本文ログの閲覧(監査に記録) | admin |
 | `/tg audit [...]` | 直近の監査ログの要約 | admin |

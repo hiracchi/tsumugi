@@ -6,7 +6,7 @@ WAL モード、外部キー有効。アクセスはこの層に集約する。
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Self
@@ -14,6 +14,21 @@ from typing import Any, Self
 import aiosqlite
 
 from tsumugi.core.store.migrate import Migration, migrate
+
+
+async def _finish(operation: Awaitable[Any]) -> None:
+    """何度取り消されても操作の完了まで待ち、そのあとで取り消しを呼び出し元に伝える。"""
+    task = asyncio.ensure_future(operation)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])  # wait は、取り消されても task を取り消さない
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled is not None:
+        task.exception()  # 取り出さないと、警告が出る
+        raise cancelled
+    task.result()
 
 
 class Store:
@@ -63,16 +78,19 @@ class Store:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
-        """書き込みトランザクション(BEGIN IMMEDIATE)。例外ならロールバックする。"""
+        """書き込みトランザクション(BEGIN IMMEDIATE)。例外や取り消しならロールバックする。
+
+        aiosqlite は、await が取り消されても操作を別スレッドで実行する。このため BEGIN、COMMIT、
+        ROLLBACK は完了を待ち、接続がトランザクションの外に戻ってからロックを手放す。
+        """
         async with self._tx_lock:
-            await self._conn.execute("BEGIN IMMEDIATE")
             try:
+                await _finish(self._conn.execute("BEGIN IMMEDIATE"))
                 yield self._conn
-            except BaseException:
-                await self._conn.execute("ROLLBACK")
-                raise
-            else:
-                await self._conn.execute("COMMIT")
+                await _finish(self._conn.execute("COMMIT"))
+            finally:
+                if self._conn.in_transaction:
+                    await _finish(self._conn.execute("ROLLBACK"))
 
     async def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[aiosqlite.Row]:
         async with self._conn.execute(sql, params) as cur:
