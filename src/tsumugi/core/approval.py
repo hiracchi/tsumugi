@@ -7,6 +7,7 @@ Adapter の実装を信用せず、資格とタイムアウトは core でも判
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -20,8 +21,9 @@ from typing import Any, Protocol
 
 from tsumugi.core.audit import AuditLog, mask_secrets, split_tool_args
 from tsumugi.core.auth import Authorizer
-from tsumugi.core.store.db import Store
+from tsumugi.core.store.db import Store, uncancellable
 from tsumugi.core.types import (
+    ApprovalFile,
     ApprovalRequest,
     ApprovalResult,
     Decision,
@@ -133,13 +135,18 @@ def shorten(text: str, head: int = _HEAD_CHARS, tail: int = _TAIL_CHARS) -> str:
     return f"{text[:head]}\n…({len(text) - head - tail} 文字を省略)…\n{text[-tail:]}"
 
 
-def describe_call(call: ToolCall, *, full_code: bool = True) -> str:
-    """承認画面に表示する引数。続きの行は字下げして、別の引数に見えないようにする。"""
+def describe_call(call: ToolCall, *, full_code: bool = True, truncate: bool = True) -> str:
+    """承認画面に表示する引数。続きの行は字下げして、別の引数に見えないようにする。
+
+    `truncate=False` は、どの引数も省略しない(全文をファイルで見せるとき)。
+    """
     lines: list[str] = []
     for key, value in call.arguments.items():
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        keep = key in _NEVER_TRUNCATE or (
-            full_code and call.server == "code-interpreter" and key == "code"
+        keep = (
+            not truncate
+            or key in _NEVER_TRUNCATE
+            or (full_code and call.server == "code-interpreter" and key == "code")
         )
         if not keep:
             text = shorten(text)
@@ -158,6 +165,14 @@ def describe_targets(call: ToolCall) -> str:
 
 
 # ---- ApprovalService ----
+
+
+@dataclass
+class _Progress:
+    """承認 1 件の記録の進み具合(取り消されたときに、欠けた記録を補う)。"""
+
+    opened: bool = False  # approvals に行を作り始めた
+    closed: bool = False  # 結果の記録を始めた(始めれば必ず終わる)
 
 
 @dataclass(frozen=True)
@@ -219,15 +234,38 @@ class ApprovalService:
             return admins & {requester} if is_dm else admins
         return frozenset()
 
-    def args_hash(self, call: ToolCall, *, task_id: str, requester: PrincipalId) -> str:
+    def args_hash(
+        self,
+        call: ToolCall,
+        *,
+        task_id: str,
+        requester: PrincipalId,
+        files: tuple[ApprovalFile, ...] = (),
+    ) -> str:
         payload = json.dumps(
-            [task_id, requester, call.server, call.name, canonical_arguments(call.arguments)],
+            [
+                task_id,
+                requester,
+                call.server,
+                call.name,
+                canonical_arguments(call.arguments),
+                [[f.filename, hashlib.sha256(f.data).hexdigest()] for f in files],
+            ],
             ensure_ascii=False,
         )
         return self._audit.hmac_hex(payload)
 
-    def build_request(self, call: ToolCall, level: Level, context: ToolContext) -> ApprovalRequest:
+    def build_request(
+        self,
+        call: ToolCall,
+        level: Level,
+        context: ToolContext,
+        *,
+        files: tuple[ApprovalFile, ...] = (),
+    ) -> ApprovalRequest:
         summary = describe_call(call)
+        full = describe_call(call, truncate=False)
+        full_text = full if full != summary else None
         if context.cloud:
             summary += "\n注意: クラウド LLM のタスクです。ツールの結果は外部に送られます。"
         return ApprovalRequest(
@@ -237,8 +275,12 @@ class ApprovalService:
             call=call,
             level=level,
             summary=summary,
-            args_hash=self.args_hash(call, task_id=context.task_id, requester=context.requester),
+            args_hash=self.args_hash(
+                call, task_id=context.task_id, requester=context.requester, files=files
+            ),
             timeout_sec=self._timeout,
+            full_text=full_text,
+            files=files,
         )
 
     async def _record(
@@ -273,6 +315,36 @@ class ApprovalService:
                 (decision, approver, self._clock().astimezone(UTC).isoformat(), approval_id),
             )
 
+    async def _close(
+        self,
+        req: ApprovalRequest,
+        context: ToolContext,
+        progress: _Progress,
+        event: str,
+        *,
+        decision: str,
+        status: str,
+        approver: str | None = None,
+    ) -> None:
+        """結果を approvals と監査ログの両方に残す。取り消されても、両方とも書き終える。"""
+
+        async def write() -> None:
+            await self._finish_row(req.approval_id, decision, approver)
+            await self._record(event, req, context, status=status, approver=approver)
+
+        progress.closed = True
+        await uncancellable(write())
+
+    async def close_dangling(self) -> int:
+        """結果のないまま残った承認(異常終了など)を、取り消しとして閉じる(起動時)。"""
+        async with self._store.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE approvals SET decision = 'cancelled', decided_at = ?"
+                " WHERE decision IS NULL",
+                (self._clock().astimezone(UTC).isoformat(),),
+            )
+            return cur.rowcount
+
     async def handle(
         self,
         adapter: ApprovalChannel,
@@ -282,7 +354,9 @@ class ApprovalService:
         slots: TaskSlots | None = None,
     ) -> ApprovalResult:
         """承認を求め、結果を記録して返す。approved のときだけ、1 回限りの許可を発行する。"""
-        expected = self.args_hash(req.call, task_id=req.task_id, requester=req.requester)
+        expected = self.args_hash(
+            req.call, task_id=req.task_id, requester=req.requester, files=req.files
+        )
         if (
             req.level not in (Level.L2, Level.L3)
             or req.args_hash != expected
@@ -290,6 +364,22 @@ class ApprovalService:
             or req.requester != context.requester
         ):
             raise ValueError("承認要求の内容が不正です")
+        progress = _Progress()
+        try:
+            return await self._handle(adapter, context, req, slots, progress)
+        except asyncio.CancelledError:
+            if progress.opened and not progress.closed:
+                await self._close(
+                    req,
+                    context,
+                    progress,
+                    "approval_denied",
+                    decision="cancelled",
+                    status="cancelled",
+                )
+            raise
+
+    async def _insert_row(self, req: ApprovalRequest) -> None:
         async with self._store.transaction() as conn:
             await conn.execute(
                 "INSERT INTO approvals (id, task_id, tool_name, level, args_hash, requester,"
@@ -304,13 +394,30 @@ class ApprovalService:
                     self._clock().astimezone(UTC).isoformat(),
                 ),
             )
+
+    async def _handle(
+        self,
+        adapter: ApprovalChannel,
+        context: ToolContext,
+        req: ApprovalRequest,
+        slots: TaskSlots | None,
+        progress: _Progress,
+    ) -> ApprovalResult:
+        progress.opened = True
+        await uncancellable(self._insert_row(req))
         eligible = self.eligible_approvers(
             req.level, req.requester, platform=adapter.platform, is_dm=context.is_dm
         )
         if not eligible or self._awaiting >= self._max_awaiting:
-            await self._finish_row(req.approval_id, "unavailable", None)
             reason = "no_approver" if not eligible else "max_awaiting"
-            await self._record("approval_unavailable", req, context, status=reason)
+            await self._close(
+                req,
+                context,
+                progress,
+                "approval_unavailable",
+                decision="unavailable",
+                status=reason,
+            )
             if not eligible and req.level == Level.L3:
                 await self._notify_admins(adapter, context, req)
             return ApprovalResult("unavailable")
@@ -320,24 +427,21 @@ class ApprovalService:
         try:
             await self._record("approval_requested", req, context, status="pending")
             result = await self._ask(adapter, context, req, eligible, slots)
-        except asyncio.CancelledError:
-            await self._finish_row(req.approval_id, "cancelled", None)
-            await self._record("approval_denied", req, context, status="cancelled")
-            raise
         finally:
             self._awaiting -= 1
 
-        await self._finish_row(req.approval_id, result.decision, result.approver)
         events: dict[Decision, str] = {
             "approved": "approval_granted",
             "denied": "approval_denied",
             "timeout": "approval_timeout",
             "unavailable": "approval_unavailable",
         }
-        await self._record(
-            events[result.decision],
+        await self._close(
             req,
             context,
+            progress,
+            events[result.decision],
+            decision=result.decision,
             status=result.decision,
             approver=result.approver,
         )
@@ -384,13 +488,22 @@ class ApprovalService:
         return result
 
     def consume(
-        self, approval_id: str, call: ToolCall, *, context: ToolContext, level: Level
+        self,
+        approval_id: str,
+        call: ToolCall,
+        *,
+        context: ToolContext,
+        level: Level,
+        files: tuple[ApprovalFile, ...] = (),
     ) -> bool:
-        """承認を使う。1 回限りで、引数、タスク、依頼者が同じで、レベルが上がっていないこと。"""
+        """承認を使う。1 回限りで、引数、添付の中身、タスク、依頼者が同じで、レベルが上がって
+        いないこと。"""
         grant = self._grants.pop(approval_id, None)
         if grant is None or level > grant.level:
             return False
-        current = self.args_hash(call, task_id=context.task_id, requester=context.requester)
+        current = self.args_hash(
+            call, task_id=context.task_id, requester=context.requester, files=files
+        )
         return current == grant.args_hash
 
     def _should_notify(self, req: ApprovalRequest) -> bool:

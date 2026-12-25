@@ -280,6 +280,18 @@ class ToolLevels:
             return None
         return self._entries.get(call.name) or self._entries.get(f"{server}.*")
 
+    def may_allow(self, name: str) -> bool:
+        """引数しだいで L4 以外になりうるツールか(LLM に見せる一覧の判定に使う)。"""
+        server = name.partition(".")[0]
+        entry = self._lookup(ToolCall(server, name, {}))
+        if entry is None or entry.level == Level.L4 or entry.resolver == "ssh_command":
+            return False
+        return server != "filesystem" or name in _FS_ARGS
+
+    def table_tools(self, server: str) -> set[str]:
+        """レベル表に名前を挙げている、`server` のツール(ワイルドカードを除く)。"""
+        return {n for n in self._entries if n.startswith(f"{server}.") and not n.endswith(".*")}
+
     def normalize(self, call: ToolCall, *, workspace: Path) -> ToolCall:
         """filesystem のパス引数を、作業ディレクトリ基準の絶対パスにする。
 

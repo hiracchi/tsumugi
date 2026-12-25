@@ -40,7 +40,7 @@ jobs:
       - name: coverage (安全まわりは下限を高くする)
         run: >-
           uv run coverage report --fail-under=95
-          --include='*/core/levels.py,*/core/approval.py,*/core/gate.py,*/core/auth.py,*/core/audit.py,*/core/safety.py'
+          --include='*/core/levels.py,*/core/approval.py,*/core/gate.py,*/core/auth.py,*/core/audit.py,*/core/safety.py,*/core/queue.py,*/core/mcp_manager.py,*/core/tools/fetch_guard.py'
       - name: check_examples (ダミー値の検査)
         run: uv run python scripts/check_examples.py
 

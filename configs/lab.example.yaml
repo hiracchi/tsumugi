@@ -56,7 +56,7 @@ mcp:                               # 使うサーバーの定義だけ。承認�
   servers:
     wikipedia:   { command: uvx, args: ["wikipedia-mcp"] }
     duckduckgo:  { command: uvx, args: ["duckduckgo-mcp-server"] }
-    fetch:       { command: uvx, args: ["mcp-server-fetch"] }
+    fetch:       { runner: builtin }          # 内蔵の fetch(リダイレクトと接続先の IP を検査する)
     filesystem:  { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
     memory:      { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
     code-interpreter: { scope: per_user, runner: sandbox }   # コンテナ内で実行

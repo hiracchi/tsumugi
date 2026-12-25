@@ -2,7 +2,7 @@
 
 Discord(Slack は後で追加可能)のチャットからリモート操作できる、AI エージェント bot です。
 
-> 状態: **M1 の安全まわりまで**実装済みです。認可、承認レベルと承認、パスとコマンドの安全検査、2 層の監査、ユーザーごとの分離があります(土台の M0 を含む)。**bot はまだ起動できません**。タスクキュー、LLM、MCP、Discord アダプタは、M1 の残りで実装します。設計の詳細は [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
+> 状態: **M1 の実行まわりまで**実装済みです。認可と承認、2 層の監査、ユーザーごとの分離(安全まわり)に加えて、タスクキュー、LLM(OpenAI 互換、Gemini)、MCP、内蔵の fetch と sysinfo、添付、履歴、制御コマンドがあります。**Discord アダプタがないので、bot はまだ起動できません**(M1 の残り)。設計の詳細は [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
 
 ## 目的
 
@@ -85,7 +85,8 @@ TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose up -d tsumugi-personal
 
 `TSUMUGI_PERSONAL_DIR` の中に、`config.yaml`(実際の設定)と `.env`(秘密)を置きます。
 コンテナは非 root(uid 10001)で動くので、`config.yaml` はそのユーザーが読める必要があります(例: グループ 10001、`0640`)。
-現時点の `tsumugi run` は、設定と policy の検証、DB の準備、期限切れのログの削除だけ行って終了します(bot はまだ起動できません)。
+現時点の `tsumugi run` は、設定と policy の検証、DB の準備、期限切れのログの削除だけ行って終了します(Discord アダプタがないので、bot はまだ起動できません)。
+また、現在の `compose.yaml` では `/tmp` が `noexec` になり、`npx`・`uvx` で起動する MCP サーバーが動きません(設計書 7.3 節の既知の問題)。
 
 ## ライセンス
 

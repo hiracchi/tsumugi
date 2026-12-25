@@ -54,6 +54,8 @@ class PrincipalEntry(_Base):
 class AuthConfig(_Base):
     admins: list[PrincipalEntry] = Field(default_factory=list)
     members: list[PrincipalEntry] = Field(default_factory=list)
+    # 許可していない人への応答(4.1 節)。silent は何も返さない
+    deny_response: Literal["silent", "reply"] = "silent"
 
 
 class ApprovalConfig(_Base):
@@ -90,6 +92,8 @@ class LLMConfig(_Base):
     providers: dict[str, ProviderConfig]
     cloud_requires_admin_approval: bool
     allow_cloud_fallback: bool
+    # 自動フォールバックの行き先。指定がなければ、フォールバックしない
+    fallback_preset: str | None = None
 
     @model_validator(mode="after")
     def _check_refs(self) -> Self:
@@ -100,6 +104,18 @@ class LLMConfig(_Base):
                 raise ValueError(
                     f"preset {name!r} の provider {preset.provider!r} が providers にありません"
                 )
+        for name, preset in self.presets.items():
+            # 付け忘れると、admin の承認なしに外部へ送ってしまう
+            if self.providers[preset.provider].kind == "gemini" and not preset.cloud:
+                raise ValueError(
+                    f"preset {name!r}: gemini のプリセットは cloud: true にしてください"
+                )
+        if self.fallback_preset is not None:
+            fallback = self.presets.get(self.fallback_preset)
+            if fallback is None or not fallback.cloud:
+                raise ValueError("fallback_preset は、presets の cloud: true のものにしてください")
+            if not self.allow_cloud_fallback:
+                raise ValueError("fallback_preset は allow_cloud_fallback: true でだけ使えます")
         return self
 
 
@@ -108,7 +124,8 @@ class MCPServerConfig(_Base):
     command: str | None = None
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
-    runner: Literal["sandbox"] | None = None
+    # sandbox: コンテナ内で実行(M3)。builtin: tsumugi 内蔵の実装を使う(fetch)
+    runner: Literal["sandbox", "builtin"] | None = None
 
     @model_validator(mode="after")
     def _check_launch(self) -> Self:
@@ -119,6 +136,14 @@ class MCPServerConfig(_Base):
 
 class MCPConfig(_Base):
     servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
+    idle_timeout_sec: int = Field(default=900, gt=0)  # ユーザー別プロセスの休止時の停止
+    max_user_processes: int = Field(default=16, ge=1)
+    start_timeout_sec: int = Field(default=120, gt=0)
+    call_timeout_sec: int = Field(default=120, gt=0)
+
+
+class AgentConfig(_Base):
+    max_iterations: int = Field(default=10, ge=1, le=50)  # LLM の最大反復回数
 
 
 class QueueConfig(_Base):
@@ -166,6 +191,7 @@ class TsumugiConfig(_Base):
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     queue: QueueConfig = Field(default_factory=QueueConfig)
     history: HistoryConfig
+    agent: AgentConfig = Field(default_factory=AgentConfig)
     attachments: AttachmentsConfig = Field(default_factory=AttachmentsConfig)
     audit: AuditConfig
     bodylog: BodyLogConfig

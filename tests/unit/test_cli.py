@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from tests.fakes.adapter import FakeAdapter
+from tsumugi import cli
 from tsumugi.cli import main
 from tsumugi.core.store import Store
 
@@ -52,7 +56,7 @@ def test_check_config_fails_without_env(
 def test_migrate_then_verify(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg = str(make_config(tmp_path))
     assert main(["migrate", "--config", cfg]) == 0
-    assert "[1, 2]" in capsys.readouterr().out
+    assert "[1, 2, 3]" in capsys.readouterr().out
     assert main(["migrate", "--config", cfg]) == 0
     assert "なし" in capsys.readouterr().out
     assert main(["audit", "verify", "--config", cfg]) == 0
@@ -92,3 +96,29 @@ def test_data_dir_lock_blocks_second_process(
     with DataDirLock(tmp_path / "data"):
         assert main(["migrate", "--config", cfg]) == 1
     assert "別のプロセス" in capsys.readouterr().err
+
+
+def test_run_serves_with_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    served: list[int] = []
+
+    async def fake_run_app(instance: Any) -> int:
+        await instance.stop()
+        served.append(1)
+        return 0
+
+    monkeypatch.setattr(cli, "create_adapters", lambda loaded: [FakeAdapter()])
+    monkeypatch.setattr(cli, "run_app", fake_run_app)
+    monkeypatch.setattr(cli, "protect_process_memory", lambda: served.append(0))
+    assert main(["run", "--config", str(make_config(tmp_path))]) == 0
+    assert served == [0, 1]
+
+
+def test_protect_process_memory_blocks_proc_access() -> None:
+    code = (
+        "import ctypes\n"
+        "from tsumugi import app as m\n"
+        "m.protect_process_memory()\n"
+        "print(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))\n"  # PR_GET_DUMPABLE
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True, text=True)
+    assert out.stdout.strip() == "0"
