@@ -41,12 +41,15 @@ class FakeAdapter:
         self.edits: list[tuple[MessageRef, str]] = []
         self.dms: list[tuple[PrincipalId, str]] = []
         self.requests: list[PendingApproval] = []
+        self.dm_files: list[tuple[PrincipalId, str, bytes]] = []
         self.dm_fails: set[PrincipalId] = set()
         self.send_error: Exception | None = None
         # 設定すると、承認要求をその場で処理する(クリックや、引数の書き換えの模擬)
         self.on_request: Callable[[PendingApproval], Awaitable[None]] | None = None
         self.handler: InboundHandler | None = None
         self._posted = asyncio.Event()
+        # 全文や添付を承認者に見せられない Adapter の模擬
+        self.cannot_attach = False
 
     async def start(self, handler: InboundHandler) -> None:
         self.handler = handler
@@ -88,6 +91,12 @@ class FakeAdapter:
         self.dms.append((principal, text))
         return True
 
+    async def send_dm_file(self, principal: PrincipalId, filename: str, data: bytes) -> bool:
+        if principal in self.dm_fails:
+            return False
+        self.dm_files.append((principal, filename, data))
+        return True
+
     def mention(self, principal: PrincipalId) -> str:
         return f"<@{principal.partition(':')[2]}>"
 
@@ -99,6 +108,8 @@ class FakeAdapter:
         eligible: frozenset[PrincipalId],
         thread_id: str | None = None,
     ) -> ApprovalResult:
+        if self.cannot_attach and (request.full_text is not None or request.files):
+            return ApprovalResult("denied")  # 契約: 添えられなければ、承認を求めずに拒否する
         pending = PendingApproval(request, eligible, asyncio.get_running_loop().create_future())
         self.requests.append(pending)
         self._posted.set()

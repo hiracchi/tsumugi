@@ -95,6 +95,14 @@ class MessageRef:
 
 
 @dataclass(frozen=True)
+class ApprovalFile:
+    """承認者が中身を確認するためのファイル(クラウドに送る添付など)。"""
+
+    filename: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
 class ApprovalRequest:
     approval_id: str
     task_id: str
@@ -102,8 +110,11 @@ class ApprovalRequest:
     call: ToolCall
     level: Level
     summary: str  # 承認画面に表示する内容。code-interpreter はコード全文
-    args_hash: str
+    args_hash: str  # 引数と `files` の中身に結び付く
     timeout_sec: float
+    # `summary` で省略した場合の、省略のない全文。省略がなければ None
+    full_text: str | None = None
+    files: tuple[ApprovalFile, ...] = ()
 
 
 Decision = Literal["approved", "denied", "timeout", "unavailable"]

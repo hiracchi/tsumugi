@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from tsumugi.core.store.db import Store
+from tsumugi.core.store.db import Store, uncancellable
 from tsumugi.core.types import ToolCall
 
 GENESIS_HASH = "0" * 64
@@ -235,30 +235,35 @@ class AuditLog:
             "status": status,
             "detail_json": _canonical(detail),
         }
-        async with self._store.transaction() as conn:
-            prev = await self._last_hash(conn)
-            digest = compute_hash(prev, row)
-            cur = await conn.execute(
-                "INSERT INTO audit_events (ts, event, principal, platform, channel_id, task_id,"
-                " tool_name, level, approver, detail_json, status, prev_hash, hash)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    row["ts"],
-                    event,
-                    principal,
-                    platform,
-                    channel_id,
-                    task_id,
-                    tool,
-                    row["level"],
-                    approver,
-                    row["detail_json"],
-                    status,
-                    prev,
-                    digest,
-                ),
-            )
-            return int(cur.lastrowid or 0)
+
+        async def insert() -> int:
+            async with self._store.transaction() as conn:
+                prev = await self._last_hash(conn)
+                digest = compute_hash(prev, row)
+                cur = await conn.execute(
+                    "INSERT INTO audit_events (ts, event, principal, platform, channel_id, task_id,"
+                    " tool_name, level, approver, detail_json, status, prev_hash, hash)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        row["ts"],
+                        event,
+                        principal,
+                        platform,
+                        channel_id,
+                        task_id,
+                        tool,
+                        row["level"],
+                        approver,
+                        row["detail_json"],
+                        status,
+                        prev,
+                        digest,
+                    ),
+                )
+                return int(cur.lastrowid or 0)
+
+        # 取り消しのタイミングで記録が欠けないようにする
+        return await uncancellable(insert())
 
     async def head_hash(self) -> str:
         """チェーンの先頭(最新)のハッシュ。外部へ定期的に出力して、DB ごとの差し替えを検知する。"""

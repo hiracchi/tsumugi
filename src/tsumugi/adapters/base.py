@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from tsumugi.core.approval import ApprovalChannel
-from tsumugi.core.types import InboundMessage, MessageRef
+from tsumugi.core.types import InboundMessage, MessageRef, PrincipalId
 
 
 class InboundHandler(Protocol):
@@ -18,13 +18,18 @@ class Adapter(ApprovalChannel, Protocol):
     実装の注意:
     - `request_approval` は、`eligible` にない人のクリックを無視し(ephemeral で理由を返す)、
       資格のある人が最初に押した結果を返す。
+    - `request.full_text` があるとき(`summary` は途中を省略している)と、`request.files` が
+      あるときは、**承認者に見える形で全文とすべてのファイルを添える**。添えられなければ
+      (大きすぎる、送れないなど)、承認を求めずに `denied` を返す。
     - `send` などは、本文中の `@everyone` やメンションが発火しないようにする
       (`mention` で作ったものを除く)。
     """
 
     max_message_chars: int
 
-    async def start(self, handler: InboundHandler) -> None: ...
+    async def start(self, handler: InboundHandler) -> None:
+        """接続して、受信を `handler` に渡し始める。準備ができたら戻る(受信は裏で続ける)。"""
+        ...
 
     async def stop(self) -> None: ...
 
@@ -39,3 +44,7 @@ class Adapter(ApprovalChannel, Protocol):
         thread_id: str | None = None,
         caption: str | None = None,
     ) -> MessageRef: ...
+
+    async def send_dm_file(self, principal: PrincipalId, filename: str, data: bytes) -> bool:
+        """本人だけに見えるファイル(本文ログなど)を送る。失敗したら False。"""
+        ...

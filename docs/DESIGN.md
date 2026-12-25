@@ -2,6 +2,7 @@
 
 - 状態: v0.3(オーナーの決定を反映して確定。**リポジトリは公開、ライセンスは MIT**。9.2 節の未決事項は現時点でなし。9.3 節の仮置き点はオーナーが採用済み)
 - 改訂(2026-12-25): M1 の安全まわりの実装を反映。`move_file` の上書きは L3、DM での承認資格、memory の検索語はハッシュのみ、`core/gate.py` と `core/policy.py` の追加、`/tg model` の変更は admin のみ、など。実装レビューを受けて、主体 ID の形式、引数の受け付け条件、承認の期限と取り消し、ワークスペースの直列化、シェル検査と接続先の拒否を具体化。
+- 改訂(2026-12-25): M1 の実行まわりの実装を反映。fetch は内蔵実装、自動フォールバックの行き先は `llm.fallback_preset`、承認の必要なクラウドのタスクには履歴を送らない、承認要求に全文と添付を持たせる、MCP プロセスの扱い、制御コマンドの決まり、追加した設定とモジュールなど。
 - 参照元(読み取りのみ):
   - `aoi-project`: 土台にする。MCP クライアント管理、LLM のツール呼び出しループ(Ollama/Gemini)、タスクキュー、`run.sh`、`/model` 切替、添付取り込み、`prompts.yaml`。
   - `my-discord-chatbot`: 移植元。RBAC、承認ボタン(`ConfirmView`)、`validator.py` の安全検査、監査ログ、履歴/設定の永続化、LLM フォールバック、`ssh_executor`。
@@ -98,6 +99,9 @@ Adapter は「基盤との入出力」だけを担う。認可、キュー、LLM
 4. **ファイル送信**: 長文や生成ファイルを添付で送る(Discord は 2000 文字を超えたら添付にする)。
 5. **承認ボタン**: ボタン付きメッセージを出し、押したユーザーを core に返す。押せるユーザーの条件(`eligible`)は core が渡し、Adapter 側でも、条件外のユーザーのクリックを無視する(ephemeral で理由を返す)。
 6. **DM 送信**: ユーザーへ個別に通知する(L3 で承認者がいないときの admin 全員への通知に使う)。
+7. **DM へのファイル送信**: 本人だけに見える形でファイルを送る(本文ログ、監査ログの要約)。送れなければ失敗を返す。
+
+`start` は、接続の準備ができたら戻る(受信は裏で続ける)。承認要求に `full_text`(`summary` で省略した場合の全文)や `files`(クラウドに送る添付など)があるときは、**承認者に見える形で全文とすべてのファイルを添える**。添えられなければ、承認を求めずに拒否する。
 
 ユーザー ID は `"discord:123456789"` のように**基盤名付きの文字列**(`PrincipalId`)として core に渡す。Discord と Slack の同一人物は**別の主体として扱い**、設定の `name` は監査ログの表示用にだけ使う(権限や履歴は共有しない)。
 
@@ -136,6 +140,9 @@ Adapter は「基盤との入出力」だけを担う。認可、キュー、LLM
 - `awaiting_approval` のタスクは、`max_concurrent` の計算には入れない。ただし LLM の文脈などをメモリに保持するので、`queue.max_awaiting`(既定 5)を超えたら、新たな承認要求は拒否する。
 - 承認待ちのタスクの状態はプロセス内にある。再起動した場合は `interrupted` として扱い、依頼者に再投入を促す(承認待ちの復元は初期版では行わない)。
 - 承認のタイムアウト(既定 300 秒)は拒否として扱い、LLM に「承認されなかった」ことを返す。
+- `queue.max_pending_per_user` は、待機中だけでなく、実行中と承認待ちも数える。
+- `queue.task_timeout_sec` は実行の開始から数え、承認待ちと、承認後にスロットを待つ時間も含む。
+- 再起動後は、待機中のタスクだけを、今の設定でも許可されることを確かめて復元する。添付は取り直せないので、添付のあるタスクは `interrupted` にする。
 
 ---
 
@@ -224,7 +231,7 @@ mcp:                               # 使うサーバーの定義だけ。承認�
   servers:
     wikipedia:   { command: uvx, args: ["wikipedia-mcp"] }
     duckduckgo:  { command: uvx, args: ["duckduckgo-mcp-server"] }
-    fetch:       { command: uvx, args: ["mcp-server-fetch"] }
+    fetch:       { runner: builtin }          # 内蔵の fetch(4.2 節)
     filesystem:  { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
     memory:      { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
     code-interpreter: { scope: per_user, runner: sandbox }   # コンテナ内で実行(6.4 節)
@@ -244,6 +251,7 @@ attachments:
 
 audit:
   retain_days: 365                 # 監査ログ(長期)
+  hmac_key_env: LAB_AUDIT_HMAC_KEY # 本文のハッシュ(HMAC-SHA256)に使う鍵の環境変数名
 bodylog:
   retain_days: 90                  # 本文ログ(短期)。期限で自動削除
   notify_members: true             # lab は true。記録していることをメンバーに知らせる
@@ -271,13 +279,27 @@ llm:
     gemini:       { kind: gemini, api_key_env: PERSONAL_GEMINI_API_KEY }
   cloud_requires_admin_approval: false
   allow_cloud_fallback: true       # personal/research は任意で有効にできる
+  # fallback_preset: cloud         # 指定したときだけ、ローカルの失敗時に切り替える(内容が外部に送られる)
 history: { isolation: user }
+audit: { hmac_key_env: PERSONAL_AUDIT_HMAC_KEY }
 bodylog: { retain_days: 90, notify_members: false }
 ```
 
 #### `configs/research.example.yaml`
 
 `personal` とほぼ同じで、`data_dir` のボリューム、MCP の追加(研究用データ)、LLM のプリセット(研究用 GPU サーバー)を変える。許可ユーザーは自分だけ。`allow_self_approval: true`。
+
+#### 省略できる設定
+
+| キー | 既定 | 内容 |
+|---|---|---|
+| `auth.deny_response` | `silent` | 許可していない人への応答。`reply` は短い拒否の応答を返す |
+| `llm.fallback_preset` | なし | 自動フォールバックの行き先(`cloud: true` のプリセット)。指定がなければ切り替えない |
+| `mcp.idle_timeout_sec` | 900 | 使われていないユーザー別プロセスを止めるまでの時間 |
+| `mcp.max_user_processes` | 16 | ユーザー別プロセスの上限 |
+| `mcp.start_timeout_sec` | 120 | MCP サーバーの起動を待つ上限 |
+| `mcp.call_timeout_sec` | 120 | ツール呼び出し 1 回の上限 |
+| `agent.max_iterations` | 10 | 1 タスクで LLM を呼ぶ回数の上限。1 回の応答のツール呼び出しは 8 件まで |
 
 ### 3.3 プロファイルが決める既定値
 
@@ -302,6 +324,9 @@ bodylog: { retain_days: 90, notify_members: false }
 - `policy/tool_levels.yaml` が読めない、または不正。
 - `mcp.servers` のサーバーが、レベル表に 1 つも載っていない(使えるツールが 0 件)。
 - 分離が崩れる MCP の設定: filesystem、memory、code-interpreter が `scope: per_user` でない。filesystem の起動が `npx [-y] @modelcontextprotocol/server-filesystem[@版] ${user_workspace}`(または `mcp-server-filesystem ${user_workspace}`)の形でない(許可ディレクトリを `${user_workspace}` だけにするため)。memory の `MEMORY_FILE_PATH` が `${user_memory_file}` でない。code-interpreter が `runner: sandbox` でない。`scope: shared` のサーバーがユーザー別のパスを使う。
+- `mcp.servers.fetch` が `runner: builtin` でない。fetch 以外で `runner: builtin` を使う。`sysinfo`(内蔵)を `mcp.servers` に書く。
+- `gemini` のプロバイダを使うプリセットに `cloud: true` がない(承認なしで外部へ送らないように)。
+- `llm.fallback_preset` が `cloud: true` のプリセットでない、または `allow_cloud_fallback: false` で指定している。
 
 次の場合は**警告**を出す。
 
@@ -446,7 +471,7 @@ tools:
 
 | ツール | 判定 |
 |---|---|
-| `fetch.fetch` | URL を解析し、①スキームは `https` のみ(URL は 2000 文字、クエリは 500 文字まで。超えたら L4。443 以外のポートは L3)②IP アドレスの直接指定、ローカル/プライベートアドレス、ユーザー情報付き URL は L4 ③ホスト名が共通の許可ドメインリストに一致(完全一致、またはリストにある親ドメインのサブドメイン)なら L1 ④それ以外は L3。リダイレクトは、**リダイレクト先ごとに同じ判定をやり直す**(許可ドメインから外へのリダイレクトで抜けられないようにする。MCP の fetch サーバーにリダイレクトの自動追従を任せず、tsumugi 側のラッパーで検査する)。承認なしで追うリダイレクトは、行き先が L1 の場合だけ。それ以外は追わずに、新しい呼び出しとして判定する。長さの上限は、データを URL に載せて外へ出すのを難しくするため。名前解決の結果は、グローバルでないアドレスと、IPv4 を埋め込む IPv6(NAT64、6to4、Teredo、IPv4-mapped など)を拒否する。 |
+| `fetch.fetch` | URL を解析し、①スキームは `https` のみ(URL は 2000 文字、クエリは 500 文字まで。超えたら L4。443 以外のポートは L3)②IP アドレスの直接指定、ローカル/プライベートアドレス、ユーザー情報付き URL は L4 ③ホスト名が共通の許可ドメインリストに一致(完全一致、またはリストにある親ドメインのサブドメイン)なら L1 ④それ以外は L3。リダイレクトは、**リダイレクト先ごとに同じ判定をやり直す**(許可ドメインから外へのリダイレクトで抜けられないようにする。MCP の fetch サーバーは使わず、tsumugi の内蔵実装(`core/tools/fetch_guard.py`)が取得する)。承認なしで追うリダイレクトは、行き先が L1 の場合だけ。それ以外は追わずに、新しい呼び出しとして判定する。長さの上限は、データを URL に載せて外へ出すのを難しくするため。名前解決の結果は、グローバルでないアドレスと、IPv4 を埋め込む IPv6(NAT64、6to4、Teredo、IPv4-mapped など)を拒否する。内蔵の fetch は、解決した IP をすべて検査し、**検査した IP に接続する**(TLS の検証と `Host` は元のホスト名)。環境変数のプロキシは使わず、大きさ(2 MiB)と時間(30 秒)に上限がある。追ったリダイレクト先も監査ログに残す(チャットには表示しない)。 |
 | `filesystem.write_file` | 呼び出し時点で、ユーザーの作業ディレクトリに対象ファイルが**存在しなければ L1**、存在すれば L3。承認後の実行の直前にもう一度判定し、**判定時と実行時でレベルが上がっていたら、承認をやり直す**(承認待ちのあいだにファイルが作られた場合の対策)。同じユーザーの filesystem の書き込みと `code-interpreter.run` は直列に実行し、再判定と実行の間に割り込まれないようにする。 |
 | `filesystem.move_file` | 移動先が**存在しなければ L1**、存在すれば L3(サーバーの実装によっては上書きになり、`write_file` の上書きの承認を迂回できるため)。`write_file` と同じく、実行の直前にもう一度判定する。 |
 | filesystem の全ツール | パスは作業ディレクトリ基準の絶対パスに正規化してから、判定、承認、実行する。作業ディレクトリの外、`..`、`~`、配下のシンボリックリンク、想定外の引数は L4。 |
@@ -461,10 +486,14 @@ tools:
    - **L3**: **資格のある承認者** = `admins`(`allow_self_approval: false` なら、依頼者を除く)。資格者がいれば、その人たちが押せるボタンを出す。資格者が 0 人なら、**実行を拒否**し(LLM には「承認できる admin がいない」と返す)、**admin 全員に DM で通知**する(タスクの依頼者、ツール名、引数の要約を含む。DM が送れない場合は、チャンネルでメンションする。同じ内容の通知を短時間に連発しない)。通知は 10 分間に、同じ内容は 1 回、依頼者ごとに 5 回まで。DM のタスクでは、DM が送れなくてもチャンネルでの代替はしない(admin に届かないため)。
 4. 承認ボタンには、**ツール名、レベル、引数(長いものは省略)、依頼者、要約**を表示する。引数の名前に含まれる改行や制御文字は、見える形にする(偽の行を足せないようにする)。コードを実行する code-interpreter は、**実行するコードの全文(または先頭と末尾)**を表示する。
 5. 承認は**その 1 回の呼び出しにだけ有効**で、引数のハッシュに結び付ける。承認後に引数が変わったら無効。
+   - 引数のハッシュには、承認要求に添えたファイルの中身のハッシュも含める。承認後にすり替わったら無効。
+   - 引数を省略して表示するときは、省略のない全文を承認要求に持たせる(`full_text`)。Adapter は、承認者に見える形で添え、添えられなければ拒否する(2.3 節)。
 6. タイムアウト(既定 300 秒)、拒否は実行しない。期限は core でも確かめ、Adapter が期限後に承認を返しても timeout にする。タスクの取り消しを Adapter が握りつぶしても、実行しない。
 7. 承認の要求、結果、承認者はすべて監査ログに残す。
 
 L1 の通知に失敗した場合は実行せず、実行しなかったことを監査ログに残す。
+
+LLM に提供していないツールの呼び出しは、表にあっても L4 にする。1 回の応答の上限を超えた呼び出しは実行せず、監査ログと本文ログに残す。ツールを実行した事実と結果は、直後にタスクが取り消されても、両方の記録に残す。
 
 ### 4.3 シェル系の追加検査
 
@@ -524,6 +553,9 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
 - `llm.cloud_requires_admin_approval: true`(lab の既定)のインスタンスでは、cloud のプリセットを選んだタスクは、**開始前に admin の承認(L3 と同じ資格判定)** を受ける。承認は**そのタスクだけ**に有効で、承認の事実は監査ログ(`cloud_llm_approved`)に残す。
 - 自動フォールバック(ローカルが失敗したら cloud へ切り替える動作)は、`allow_cloud_fallback: true` のインスタンスだけ。lab では常に無効。
 - cloud のタスクでは、ツール結果(例: ファイルの内容)も外部に送られる。承認ボタンにその旨を表示する。
+- admin の承認が必要なクラウドのタスクでは、**承認まで外部へ何も送らない**。承認要求には、指示の全文と添付の実体(PDF は抽出したテキストも)を持たせる。**過去の会話は送らない**(承認者が内容を確認できないため)。
+- 自動フォールバックは、`llm.fallback_preset` を指定した場合だけ。次の場合は切り替えない: クラウドに admin の承認が必要なインスタンス、ツールを 1 回でも呼んだ後、画像があって行き先が非対応。切り替える前にチャットに表示し、表示できなければ切り替えない。
+- OpenAI 互換のプロバイダは、環境変数のプロキシを使わず、リダイレクトを追わない。外部のサービスを指す場合は、プリセットに `cloud: true` を付ける(設定からは判別できない)。
 
 ### 4.7 脅威モデル(簡易)
 
@@ -563,7 +595,7 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
 | テーブル | 主な列 | 用途 |
 |---|---|---|
 | `schema_meta` | `version` | スキーマのバージョン |
-| `tasks` | `id`, `principal`, `platform`, `channel_id`, `thread_id`, `preset`, `status`(`queued/running/awaiting_approval/done/failed/cancelled/killed/interrupted`), `created_at`, `started_at`, `finished_at`, `position` | タスクキュー(再起動時に `queued` を復元。`running` と `awaiting_approval` は `interrupted`) |
+| `tasks` | `id`, `principal`, `platform`, `channel_id`, `thread_id`, `preset`, `status`(`queued/running/awaiting_approval/done/failed/cancelled/killed/interrupted`), `created_at`, `started_at`, `finished_at`, `position`, `payload`(指示の本文。終了時に消す), `ack_message_id` | タスクキュー(再起動時に `queued` を復元。`running` と `awaiting_approval` は `interrupted`) |
 | `conversations` | `id`, `platform`, `channel_id`, `thread_id`, `principal`, `isolation_key` | 履歴の分離単位(user または user_thread) |
 | `messages` | `id`, `conversation_id`, `role`, `content`, `tool_name`, `created_at` | 会話履歴(件数で整理する) |
 | `settings` | `scope`(`instance` / `user:<principal>`), `key`, `value`, `updated_by`, `updated_at` | 実行中に変えられる設定(既定プリセットなど。変更は監査に残す) |
@@ -582,11 +614,15 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
 | memory | memory MCP サーバーを**ユーザーごとに別プロセス**で起動し、`MEMORY_FILE_PATH` を `<data_dir>/memory/<principal>.json` にする。1 インスタンス 1 ファイルを共有しない(レビュー指摘:lab で他人の記憶が混ざる)。 |
 | code-interpreter | そのユーザーの作業ディレクトリだけをコンテナにマウントする。 |
 | 履歴 | `history.isolation`: personal/research は `user`、lab は `user_thread`(ユーザー × スレッド)。 |
-| 添付 | `<data_dir>/attachments/<principal>/`。 |
+| 添付 | 作業用の保存はしない(メモリ上で処理し、本文ログにだけ残す)。 |
 
 - `MCPManager` は、`scope: per_user` のサーバーを、ユーザーの初回利用時に起動し、一定時間(例: 15 分)使われなければ停止する(プロセス数の増加を抑える)。同時に起動するユーザー別プロセスの上限も設ける。
 - 分離の検証(テスト 7.2 節)を重視する。ほかのユーザーのパスを指定しても、アクセスできないこと。
 - 設定の `${user_workspace}`、`${user_memory_file}` は、ユーザーごとの実パスに展開される。
+- ツールの一覧(説明、スキーマ)は、利用者ごとのプロセスから取り、利用者ごとに持つ。レベル表との突き合わせの警告は、サーバーの初回起動時に出す。
+- サーバーは監督プロセス(`core/mcp_supervisor.py`)の下で起動し、サーバーが終了したらプロセスグループごと止める(子孫を残さない)。サーバーが落ちたことは接続の終了で検出し、次の呼び出しで起動し直す。
+- 呼び出しが失敗、時間切れ、取り消しになったプロセスは、新しい呼び出しには使わず、実行中のほかの呼び出しが終わってから止める。ユーザー別のプロセスは、止まるまで呼び出し元に戻らない(同じユーザーの書き込みロックを保つ)。10 秒で止まらなければ強制終了する。
+- `tsumugi run` は、`PR_SET_DUMPABLE=0` にして、同じ uid の子プロセスが `/proc` から親の環境変数を読めないようにする。MCP サーバーは bot と同じ uid なので、`data_dir` の読み書きは防げない(使うサーバーは信頼できるものに限る)。
 
 ### 5.4 設計上の注意
 
@@ -656,16 +692,20 @@ tsumugi/
 │   │   ├── safety.py                # SafetyChecker(validator.py の移植)
 │   │   ├── queue.py                 # TaskQueue(awaiting_approval のスロット解放を含む)
 │   │   ├── agent.py                 # AgentLoop
+│   │   ├── runner.py                # 1 タスクの実行(添付、クラウドの承認、履歴、回答の送信)
 │   │   ├── llm/
 │   │   │   ├── base.py              # LLMProvider Protocol
 │   │   │   ├── openai_compat.py     # Ollama / vLLM / LM Studio / OpenAI など
 │   │   │   ├── gemini.py            # 種類ごとの追加実装(Claude なども同様)
 │   │   │   └── presets.py           # PresetRegistry
 │   │   ├── mcp_manager.py           # MCPManager(per_user スコープ対応)
+│   │   ├── mcp_supervisor.py        # MCP サーバーの監督(子孫を残さない)
 │   │   ├── tools/
+│   │   │   ├── __init__.py          # Toolbox(MCP と内蔵ツールをまとめる)
 │   │   │   ├── sysinfo.py           # 内蔵ツール(CPU・GPU・メモリ)
-│   │   │   └── fetch_guard.py       # fetch のラッパー(リダイレクトの再判定)
+│   │   │   └── fetch_guard.py       # 内蔵の fetch(リダイレクトの再判定、接続先の IP の固定)
 │   │   ├── attachments.py
+│   │   ├── pdf_worker.py            # PDF のテキスト抽出(別プロセス)
 │   │   ├── audit.py                 # AuditLog(ハッシュチェーン)
 │   │   ├── bodylog.py               # BodyLog(期限削除、閲覧の監査)
 │   │   ├── prompts.py
@@ -766,6 +806,7 @@ class Adapter(Protocol):
     async def send_file(self, channel_id: str, filename: str, data: bytes, *,
                         thread_id: str | None = None, caption: str | None = None) -> MessageRef: ...
     async def send_dm(self, principal: PrincipalId, text: str) -> bool: ...      # 失敗したら False
+    async def send_dm_file(self, principal: PrincipalId, filename: str, data: bytes) -> bool: ...
     async def request_approval(self, channel_id: str, request: "ApprovalRequest", *,
                                eligible: frozenset[PrincipalId],
                                thread_id: str | None = None) -> "ApprovalResult": ...
@@ -796,8 +837,10 @@ class ApprovalRequest:
     call: ToolCall
     level: Level
     summary: str                              # 引数の要約。code-interpreter はコード全文
-    args_hash: str
+    args_hash: str                            # 引数と files の中身に結び付く
     timeout_sec: int
+    full_text: str | None = None              # summary で省略した場合の全文
+    files: tuple["ApprovalFile", ...] = ()    # 承認者に見せるファイル(filename, data)
 
 @dataclass(frozen=True)
 class ApprovalResult:
@@ -856,21 +899,22 @@ class PresetRegistry:
 class MCPManager:
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
-    def list_tools(self, principal: PrincipalId) -> list["ToolSpec"]: ...      # レベル表にあるものだけ LLM に見せる(L4 は見せない)
+    async def list_tools(self, principal: PrincipalId) -> list["ToolSpec"]: ...  # レベル表にあるものだけ LLM に見せる(L4 は見せない)
     async def call(self, principal: PrincipalId, call: ToolCall, *, timeout_sec: float) -> "ToolResult": ...
     # scope: per_user のサーバーは (principal, server) ごとにプロセスを起動し、アイドルで停止
 
 # core/queue.py
 class TaskQueue:
-    async def submit(self, msg: InboundMessage) -> "Task": ...
-    async def cancel(self, task_id: str, by: PrincipalId) -> bool: ...
-    async def defer(self, task_id: str, by: PrincipalId) -> bool: ...
-    async def kill_running(self, by: PrincipalId) -> bool: ...
-    async def list(self) -> list["Task"]: ...
-    async def run_forever(self, runner: Callable[["Task"], Awaitable[None]]) -> None: ...
+    async def submit(self, msg: InboundMessage, preset: str, *, ack=None) -> "Job": ...
+    async def cancel(self, task_id: str, by: PrincipalId) -> "Outcome": ...    # ok / not_found / forbidden / wrong_state
+    async def defer(self, task_id: str, by: PrincipalId) -> "Outcome": ...
+    async def kill_running(self, by: PrincipalId) -> list[str]: ...            # 実行中をすべて。admin だけ
+    def list_jobs(self) -> list["Job"]: ...
+    def start(self, runner: Callable[["Job"], Awaitable[None]]) -> None: ...
+    async def stop(self) -> None: ...                                          # 実行中は interrupted、待機中は残す
     def release_slot(self, task_id: str) -> None: ...         # 承認待ちに入るときに呼ぶ
     async def reacquire_slot(self, task_id: str) -> None: ... # 承認後、待機列の先頭からスロットを待つ
-    async def recover(self) -> None: ...
+    async def recover(self, allow: Callable[[InboundMessage], bool]) -> list["Job"]: ...  # interrupted にしたもの
 
 # core/audit.py / core/bodylog.py
 class AuditLog:
@@ -904,6 +948,16 @@ class BodyLog:
 | `/tg bodylog <task_id>` | 本文ログの閲覧(監査に記録) | admin |
 | `/tg audit [...]` | 直近の監査ログの要約 | admin |
 | `/tg restart` | プロセスの再起動 | admin |
+
+決まり:
+
+- Adapter は、サブコマンドの引数を `InboundMessage.args` に入れる: `ai` は `{preset?}`、`cancel`・`defer`・`bodylog` は `{task_id}`、`history` は `{action: "clear"}`、`model` の確認は `{}`、変更は `{preset}`(`model` は `args` が空でなければ admin が必要)。ほかは `{}`。
+- メッセージ形式の呼び出しでは、先頭の `--preset <名前>` を読む。
+- `history clear` は、自分の履歴をすべてのスレッドについて削除する。実行中のタスクの分も書き戻さない。
+- `kill` は、実行中のタスクをすべて止める。
+- `bodylog` と `audit` の結果は、実行した本人の DM に送る。
+- `restart` は正常終了し(終了コード 3)、再起動はコンテナの `restart: unless-stopped` に任せる。
+- 許可していない人には、既定では何も返さない(`auth.deny_response`)。
 
 ---
 
@@ -972,6 +1026,8 @@ class BodyLog:
 - 自動再起動は `restart: unless-stopped`(aoi-project の `run.sh` の役割)。
 - コンテナは非 root で実行し、可能なら `read_only: true`(書き込みは `data_dir` と tmpfs だけ)、`cap_drop: [ALL]`、`no-new-privileges` を付ける。
 - MCP サーバー(`npx`、`uvx` で起動するもの)を同じコンテナで動かすため、イメージに Node.js と uv を含める。MCP サーバーのバージョンは固定する。
+- fetch は内蔵実装なので、fetch 用の MCP サーバーは要らない。`policy/` と `prompts/` はイメージに含める。
+- **既知の問題(2026-12-25 に確認)**: `compose.yaml` の `tmpfs: /tmp` は `noexec` になるため、`/tmp` に置くキャッシュから `npx`・`uvx` がサーバーを実行できず、MCP サーバーが起動しない。Discord アダプタで bot を動かす前に、サーバーをイメージの構築時に版を固定して入れるか、実行できる場所をキャッシュに使うかを決めて直す。
 - ネットワークは、bot のコンテナから外へのアウトバウンドのみ(ポートの公開なし)。LLM の接続先(研究室の GPU サーバー)へ届くネットワークを指定する。
 
 #### code-interpreter のコンテナとの関係

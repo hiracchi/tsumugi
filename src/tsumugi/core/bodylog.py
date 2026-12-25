@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal, Self, get_args
 
 from tsumugi.core.audit import AuditLog
-from tsumugi.core.store.db import Store
+from tsumugi.core.store.db import Store, uncancellable
 from tsumugi.core.store.migrate import load_migrations
 from tsumugi.core.types import PrincipalId
 
@@ -145,24 +145,28 @@ class BodyLog:
     async def write(
         self, task_id: str, kind: Kind, content: str, *, principal: PrincipalId
     ) -> None:
-        await self._insert(task_id, principal, kind, content=content)
+        await uncancellable(self._insert(task_id, principal, kind, content=content))
 
     async def write_attachment(
         self, task_id: str, filename: str, data: bytes, *, principal: PrincipalId
     ) -> None:
         """添付の実体はファイルに置き、DB にはパスだけを持つ。名前は利用者の指定を使わない。"""
-        blob_name = uuid.uuid4().hex
-        blob = self._blob_dir / blob_name
-        fd = os.open(blob, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        try:
-            await self._insert(
-                task_id, principal, "attachment", filename=filename, blob_name=blob_name
-            )
-        except BaseException:
-            blob.unlink(missing_ok=True)
-            raise
+
+        async def store() -> None:
+            blob_name = uuid.uuid4().hex
+            blob = self._blob_dir / blob_name
+            fd = os.open(blob, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            try:
+                await self._insert(
+                    task_id, principal, "attachment", filename=filename, blob_name=blob_name
+                )
+            except BaseException:
+                blob.unlink(missing_ok=True)
+                raise
+
+        await uncancellable(store())
 
     async def read(self, task_id: str, *, viewer: PrincipalId) -> list[BodyRecord]:
         """admin だけが読める。閲覧を監査に記録できなければ、返さない。"""

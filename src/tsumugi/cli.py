@@ -1,6 +1,7 @@
 """コマンドラインの入口: `tsumugi check-config|migrate|audit verify|run`。
 
-`run` はまだ未実装(設定と policy の検証、DB の準備、期限切れの削除だけ行って終了する)。
+`run` は、基盤の Adapter がまだないので、設定と policy の検証、DB の準備、期限切れの削除だけを
+行って終了する(Adapter を追加したら、`create_adapters` が返すようにする)。
 """
 
 from __future__ import annotations
@@ -11,13 +12,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from tsumugi.adapters.base import Adapter
+from tsumugi.app import DB_NAME, App, protect_process_memory, run_app
 from tsumugi.config.loader import ConfigError, DataDirLock, LoadedConfig, load_config
 from tsumugi.core.audit import AuditLog
 from tsumugi.core.bodylog import BodyLog
 from tsumugi.core.policy import check_mcp_config, load_tool_levels
 from tsumugi.core.store.db import Store
-
-DB_NAME = "tsumugi.db"
 
 
 def _load(args: argparse.Namespace) -> LoadedConfig:
@@ -74,11 +75,20 @@ async def _audit_verify(loaded: LoadedConfig) -> int:
     return 1
 
 
+def create_adapters(loaded: LoadedConfig) -> list[Adapter]:
+    """設定の adapters の実装を作る。Discord の実装は、次の段階で追加する。"""
+    return []
+
+
+async def _serve(loaded: LoadedConfig, adapters: list[Adapter]) -> int:
+    return await run_app(await App.build(loaded, adapters))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tsumugi")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, help_ in (
-        ("run", "インスタンスを起動する(未実装)"),
+        ("run", "インスタンスを起動する(Adapter は未実装)"),
         ("check-config", "設定を検証する"),
         ("migrate", "DB のマイグレーションを適用する"),
     ):
@@ -106,9 +116,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "audit":
                 return asyncio.run(_audit_verify(loaded))
             # run
+            if adapters := create_adapters(loaded):
+                protect_process_memory()
+                return asyncio.run(_serve(loaded, adapters))
             applied = asyncio.run(_prepare(loaded))
             print(f"適用したマイグレーション: {applied or 'なし'}")
-            print("tsumugi run はまだ未実装です(M1 で実装します)", file=sys.stderr)
+            print("tsumugi run は未実装です(Discord の Adapter がありません)", file=sys.stderr)
             return 2
     except ConfigError as e:
         print(f"エラー: {e}", file=sys.stderr)

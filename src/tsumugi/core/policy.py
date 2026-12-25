@@ -76,6 +76,13 @@ def _isolation_problems(name: str, server: MCPServerConfig) -> list[str]:
         problems.append(f"{label}: env.MEMORY_FILE_PATH は ${{user_memory_file}} にしてください")
     if name == "code-interpreter" and server.runner != "sandbox":
         problems.append(f"{label}: runner: sandbox で実行してください")
+    if name == "fetch" and server.runner != "builtin":
+        # MCP の fetch サーバーはリダイレクトと名前解決を検査できないので、使わない
+        problems.append(f"{label}: runner: builtin にしてください(内蔵の fetch を使います)")
+    if server.runner == "builtin" and name != "fetch":
+        problems.append(f"{label}: runner: builtin は fetch だけで使えます")
+    if name == "sysinfo":
+        problems.append(f"{label}: sysinfo は内蔵ツールなので、設定に書けません")
     return problems
 
 

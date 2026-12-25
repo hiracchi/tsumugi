@@ -6,6 +6,7 @@ WAL モード、外部キー有効。アクセスはこの層に集約する。
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,9 +16,14 @@ import aiosqlite
 
 from tsumugi.core.store.migrate import Migration, migrate
 
+logger = logging.getLogger(__name__)
 
-async def _finish(operation: Awaitable[Any]) -> None:
-    """何度取り消されても操作の完了まで待ち、そのあとで取り消しを呼び出し元に伝える。"""
+
+async def uncancellable[T](operation: Awaitable[T]) -> T:
+    """何度取り消されても操作の完了まで待ち、そのあとで取り消しを呼び出し元に伝える。
+
+    記録(監査、承認、本文ログ)とトランザクションの区切りが、取り消しで欠けないようにする。
+    """
     task = asyncio.ensure_future(operation)
     cancelled: asyncio.CancelledError | None = None
     while not task.done():
@@ -26,9 +32,10 @@ async def _finish(operation: Awaitable[Any]) -> None:
         except asyncio.CancelledError as e:
             cancelled = e
     if cancelled is not None:
-        task.exception()  # 取り出さないと、警告が出る
+        if (error := task.exception()) is not None:  # 取り出さないと、警告が出る
+            logger.error("取り消し中の操作が失敗しました: %r", error)
         raise cancelled
-    task.result()
+    return task.result()
 
 
 class Store:
@@ -85,12 +92,12 @@ class Store:
         """
         async with self._tx_lock:
             try:
-                await _finish(self._conn.execute("BEGIN IMMEDIATE"))
+                await uncancellable(self._conn.execute("BEGIN IMMEDIATE"))
                 yield self._conn
-                await _finish(self._conn.execute("COMMIT"))
+                await uncancellable(self._conn.execute("COMMIT"))
             finally:
                 if self._conn.in_transaction:
-                    await _finish(self._conn.execute("ROLLBACK"))
+                    await uncancellable(self._conn.execute("ROLLBACK"))
 
     async def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[aiosqlite.Row]:
         async with self._conn.execute(sql, params) as cur:

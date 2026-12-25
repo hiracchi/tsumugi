@@ -19,6 +19,7 @@ llm:
     gemini:       { kind: gemini, api_key_env: PERSONAL_GEMINI_API_KEY }
   cloud_requires_admin_approval: false
   allow_cloud_fallback: true       # personal/research は任意で有効にできる
+  # fallback_preset: cloud         # 指定したときだけ、ローカルの失敗時に切り替える(内容が外部に送られる)
 history: { isolation: user }
 audit: { hmac_key_env: PERSONAL_AUDIT_HMAC_KEY }
 bodylog: { retain_days: 90, notify_members: false }

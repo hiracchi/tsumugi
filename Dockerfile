@@ -38,6 +38,7 @@ WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 # 全インスタンス共通のポリシー(承認レベル表、fetch の許可ドメイン)はイメージに含める
 COPY policy /app/policy
+COPY prompts /app/prompts
 
 USER tsumugi
 VOLUME ["/data"]
