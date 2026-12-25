@@ -1,0 +1,115 @@
+"""FakeAdapter: 送信内容を記録し、承認ボタンの押下をテストから注入できる(7.2 節)。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from tsumugi.adapters.base import InboundHandler
+from tsumugi.core.types import (
+    ApprovalRequest,
+    ApprovalResult,
+    InboundMessage,
+    MessageRef,
+    PrincipalId,
+)
+
+
+@dataclass
+class PendingApproval:
+    request: ApprovalRequest
+    eligible: frozenset[PrincipalId]
+    future: asyncio.Future[ApprovalResult]
+
+    def click(self, principal: PrincipalId, *, approve: bool = True) -> bool:
+        """ボタンを押す。資格のない人のクリックは無視して False を返す。"""
+        if principal not in self.eligible or self.future.done():
+            return False
+        decision = ApprovalResult("approved" if approve else "denied", principal)
+        self.future.set_result(decision)
+        return True
+
+
+class FakeAdapter:
+    platform = "discord"
+    max_message_chars = 2000
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.files: list[tuple[str, str, bytes]] = []
+        self.edits: list[tuple[MessageRef, str]] = []
+        self.dms: list[tuple[PrincipalId, str]] = []
+        self.requests: list[PendingApproval] = []
+        self.dm_fails: set[PrincipalId] = set()
+        self.send_error: Exception | None = None
+        # 設定すると、承認要求をその場で処理する(クリックや、引数の書き換えの模擬)
+        self.on_request: Callable[[PendingApproval], Awaitable[None]] | None = None
+        self.handler: InboundHandler | None = None
+        self._posted = asyncio.Event()
+
+    async def start(self, handler: InboundHandler) -> None:
+        self.handler = handler
+
+    async def stop(self) -> None:
+        self.handler = None
+
+    async def receive(self, msg: InboundMessage) -> None:
+        assert self.handler is not None
+        await self.handler(msg)
+
+    def _ref(self, channel_id: str, thread_id: str | None) -> MessageRef:
+        return MessageRef(self.platform, channel_id, str(len(self.sent)), thread_id)
+
+    async def send(self, channel_id: str, text: str, *, thread_id: str | None = None) -> MessageRef:
+        if self.send_error is not None:
+            raise self.send_error
+        self.sent.append((channel_id, text))
+        return self._ref(channel_id, thread_id)
+
+    async def edit(self, ref: MessageRef, text: str) -> None:
+        self.edits.append((ref, text))
+
+    async def send_file(
+        self,
+        channel_id: str,
+        filename: str,
+        data: bytes,
+        *,
+        thread_id: str | None = None,
+        caption: str | None = None,
+    ) -> MessageRef:
+        self.files.append((channel_id, filename, data))
+        return self._ref(channel_id, thread_id)
+
+    async def send_dm(self, principal: PrincipalId, text: str) -> bool:
+        if principal in self.dm_fails:
+            return False
+        self.dms.append((principal, text))
+        return True
+
+    def mention(self, principal: PrincipalId) -> str:
+        return f"<@{principal.partition(':')[2]}>"
+
+    async def request_approval(
+        self,
+        channel_id: str,
+        request: ApprovalRequest,
+        *,
+        eligible: frozenset[PrincipalId],
+        thread_id: str | None = None,
+    ) -> ApprovalResult:
+        pending = PendingApproval(request, eligible, asyncio.get_running_loop().create_future())
+        self.requests.append(pending)
+        self._posted.set()
+        if self.on_request is not None:
+            await self.on_request(pending)
+        return await pending.future
+
+    async def next_request(self, count: int = 1) -> PendingApproval:
+        """`count` 件目の承認要求が出るまで待つ。"""
+        async with asyncio.timeout(5):
+            while len(self.requests) < count:
+                self._posted.clear()
+                await self._posted.wait()
+        return self.requests[count - 1]

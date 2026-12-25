@@ -1,0 +1,439 @@
+"""ApprovalService: 承認の資格判定、要求、記録、1 回限りの消費(docs/DESIGN.md 4.2 節)。
+
+チャット基盤には `ApprovalChannel`、タスクキューには `TaskSlots` の Protocol 経由で依存する。
+Adapter の実装を信用せず、資格とタイムアウトは core でも判定する。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import time
+import unicodedata
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from tsumugi.core.audit import AuditLog, mask_secrets, split_tool_args
+from tsumugi.core.auth import Authorizer
+from tsumugi.core.store.db import Store
+from tsumugi.core.types import (
+    ApprovalRequest,
+    ApprovalResult,
+    Decision,
+    Level,
+    MessageRef,
+    PrincipalId,
+    ToolCall,
+    ToolContext,
+)
+
+logger = logging.getLogger(__name__)
+
+_HEAD_CHARS = 800
+_TAIL_CHARS = 400
+# 承認する対象そのものなので、省略しない引数
+_NEVER_TRUNCATE = frozenset({"path", "source", "destination", "url", "command", "remote_path",
+                             "local_path"})  # fmt: skip
+
+
+class ApprovalChannel(Protocol):
+    """承認と通知に必要な Adapter の操作。"""
+
+    platform: str
+
+    async def send(
+        self, channel_id: str, text: str, *, thread_id: str | None = None
+    ) -> MessageRef: ...
+
+    async def send_dm(self, principal: PrincipalId, text: str) -> bool: ...
+
+    async def request_approval(
+        self,
+        channel_id: str,
+        request: ApprovalRequest,
+        *,
+        eligible: frozenset[PrincipalId],
+        thread_id: str | None = None,
+    ) -> ApprovalResult: ...
+
+    def mention(self, principal: PrincipalId) -> str: ...
+
+
+class TaskSlots(Protocol):
+    """承認待ちのあいだ、実行スロットを手放すための TaskQueue の操作(2.5 節)。"""
+
+    def release_slot(self, task_id: str) -> None: ...
+
+    async def reacquire_slot(self, task_id: str) -> None: ...
+
+
+# ---- 引数の正規化と表示 ----
+
+_MAX_DEPTH = 32  # これより深い入れ子は、再帰の上限に達しうるので拒否する
+
+
+def _raise_if_cancelled(baseline: int) -> None:
+    """取り消しを途中で握りつぶされていたら、あらためて取り消す。"""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling() > baseline:
+        raise asyncio.CancelledError
+
+
+def _check_json(value: Any, depth: int = 0) -> None:
+    """JSON として一意に表せる値だけを許す(そうでないとハッシュで区別できない)。"""
+    if depth > _MAX_DEPTH:
+        raise ValueError("ツールの引数に使えない深さの入れ子です")
+    if value is None or isinstance(value, bool | int):
+        return
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("ツールの引数に使えない文字(サロゲート)があります") from None
+        return
+    if isinstance(value, float) and math.isfinite(value):
+        return
+    if isinstance(value, list):
+        for v in value:
+            _check_json(v, depth + 1)
+        return
+    if isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        for k, v in value.items():
+            _check_json(k, depth + 1)
+            _check_json(v, depth + 1)
+        return
+    raise ValueError(f"ツールの引数に使えない値です: {type(value).__name__}")
+
+
+def canonical_arguments(arguments: dict[str, Any]) -> str:
+    if not isinstance(arguments, dict):
+        raise ValueError("ツールの引数に使えない形式です(名前と値の組にしてください)")
+    _check_json(arguments)
+    return json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def visible(text: str) -> str:
+    """制御文字や書式文字を見える形にして、表示の偽装を防ぐ。"""
+    return "".join(
+        f"\\u{ord(c):04x}"
+        if c not in "\n\t" and unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else c
+        for c in text
+    )
+
+
+def shorten(text: str, head: int = _HEAD_CHARS, tail: int = _TAIL_CHARS) -> str:
+    if len(text) <= head + tail:
+        return text
+    return f"{text[:head]}\n…({len(text) - head - tail} 文字を省略)…\n{text[-tail:]}"
+
+
+def describe_call(call: ToolCall, *, full_code: bool = True) -> str:
+    """承認画面に表示する引数。続きの行は字下げして、別の引数に見えないようにする。"""
+    lines: list[str] = []
+    for key, value in call.arguments.items():
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        keep = key in _NEVER_TRUNCATE or (
+            full_code and call.server == "code-interpreter" and key == "code"
+        )
+        if not keep:
+            text = shorten(text)
+        name = visible(key).replace("\n", "\\u000a").replace("\t", "\\u0009")
+        lines.append(f"{name}: " + visible(text).replace("\n", "\n    "))
+    return "\n".join(lines)
+
+
+def describe_targets(call: ToolCall) -> str:
+    """通知用: 対象を示す引数だけを、秘密をマスクして短くする(本文は載せない)。"""
+    plain, _ = split_tool_args(call)
+    return ", ".join(
+        f"{k}={shorten(mask_secrets(visible(str(v))), 200, 50)}".replace("\n", " ")
+        for k, v in plain.items()
+    )
+
+
+# ---- ApprovalService ----
+
+
+@dataclass(frozen=True)
+class _Grant:
+    args_hash: str
+    level: Level
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class ApprovalService:
+    def __init__(
+        self,
+        store: Store,
+        audit: AuditLog,
+        authorizer: Authorizer,
+        *,
+        allow_self_approval: bool,
+        timeout_sec: float = 300,
+        max_awaiting: int = 5,
+        notify_window_sec: float = 600,
+        notify_max_per_window: int = 5,
+        clock: Callable[[], datetime] = _utcnow,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._store = store
+        self._audit = audit
+        self._auth = authorizer
+        self._allow_self = allow_self_approval
+        self._timeout = timeout_sec
+        self._max_awaiting = max_awaiting
+        self._window = notify_window_sec
+        self._window_max = notify_max_per_window
+        self._clock = clock
+        self._monotonic = monotonic
+        self._awaiting = 0
+        self._grants: dict[str, _Grant] = {}
+        self._notified: dict[tuple[str, str], float] = {}
+
+    def eligible_approvers(
+        self, level: Level, requester: PrincipalId, *, platform: str, is_dm: bool
+    ) -> frozenset[PrincipalId]:
+        """L2: 依頼者本人。L3: admin(自己承認が不可なら依頼者を除く)。
+
+        ボタンを押せるのは、同じ基盤で、そのメッセージを見られる人だけなので、ほかの基盤の
+        admin は数えない。DM では依頼者本人だけが見られる。
+        """
+        prefix = f"{platform}:"
+        if not requester.startswith(prefix) or self._auth.role_of(requester) is None:
+            return frozenset()
+        if level == Level.L2:
+            return frozenset({requester})
+        if level == Level.L3:
+            admins = frozenset(a for a in self._auth.admins() if a.startswith(prefix))
+            if not self._allow_self:
+                admins -= {requester}
+            return admins & {requester} if is_dm else admins
+        return frozenset()
+
+    def args_hash(self, call: ToolCall, *, task_id: str, requester: PrincipalId) -> str:
+        payload = json.dumps(
+            [task_id, requester, call.server, call.name, canonical_arguments(call.arguments)],
+            ensure_ascii=False,
+        )
+        return self._audit.hmac_hex(payload)
+
+    def build_request(self, call: ToolCall, level: Level, context: ToolContext) -> ApprovalRequest:
+        summary = describe_call(call)
+        if context.cloud:
+            summary += "\n注意: クラウド LLM のタスクです。ツールの結果は外部に送られます。"
+        return ApprovalRequest(
+            approval_id=uuid.uuid4().hex,
+            task_id=context.task_id,
+            requester=context.requester,
+            call=call,
+            level=level,
+            summary=summary,
+            args_hash=self.args_hash(call, task_id=context.task_id, requester=context.requester),
+            timeout_sec=self._timeout,
+        )
+
+    async def _record(
+        self,
+        event: str,
+        req: ApprovalRequest,
+        context: ToolContext,
+        *,
+        status: str,
+        approver: str | None = None,
+    ) -> None:
+        plain, hashed = split_tool_args(req.call)
+        await self._audit.record(
+            event,
+            principal=req.requester,
+            name=self._auth.name_of(req.requester),
+            platform=context.platform,
+            channel_id=context.channel_id,
+            task_id=req.task_id,
+            tool=req.call.name,
+            level=req.level,
+            approver=approver,
+            status=status,
+            plain=plain,
+            hashed=hashed,
+        )
+
+    async def _finish_row(self, approval_id: str, decision: str, approver: str | None) -> None:
+        async with self._store.transaction() as conn:
+            await conn.execute(
+                "UPDATE approvals SET decision = ?, approver = ?, decided_at = ? WHERE id = ?",
+                (decision, approver, self._clock().astimezone(UTC).isoformat(), approval_id),
+            )
+
+    async def handle(
+        self,
+        adapter: ApprovalChannel,
+        context: ToolContext,
+        req: ApprovalRequest,
+        *,
+        slots: TaskSlots | None = None,
+    ) -> ApprovalResult:
+        """承認を求め、結果を記録して返す。approved のときだけ、1 回限りの許可を発行する。"""
+        expected = self.args_hash(req.call, task_id=req.task_id, requester=req.requester)
+        if (
+            req.level not in (Level.L2, Level.L3)
+            or req.args_hash != expected
+            or req.task_id != context.task_id
+            or req.requester != context.requester
+        ):
+            raise ValueError("承認要求の内容が不正です")
+        async with self._store.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO approvals (id, task_id, tool_name, level, args_hash, requester,"
+                " requested_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    req.approval_id,
+                    req.task_id,
+                    req.call.name,
+                    int(req.level),
+                    req.args_hash,
+                    req.requester,
+                    self._clock().astimezone(UTC).isoformat(),
+                ),
+            )
+        eligible = self.eligible_approvers(
+            req.level, req.requester, platform=adapter.platform, is_dm=context.is_dm
+        )
+        if not eligible or self._awaiting >= self._max_awaiting:
+            await self._finish_row(req.approval_id, "unavailable", None)
+            reason = "no_approver" if not eligible else "max_awaiting"
+            await self._record("approval_unavailable", req, context, status=reason)
+            if not eligible and req.level == Level.L3:
+                await self._notify_admins(adapter, context, req)
+            return ApprovalResult("unavailable")
+
+        # await より前に数える(同時に要求が来ても上限を超えないように)
+        self._awaiting += 1
+        try:
+            await self._record("approval_requested", req, context, status="pending")
+            result = await self._ask(adapter, context, req, eligible, slots)
+        except asyncio.CancelledError:
+            await self._finish_row(req.approval_id, "cancelled", None)
+            await self._record("approval_denied", req, context, status="cancelled")
+            raise
+        finally:
+            self._awaiting -= 1
+
+        await self._finish_row(req.approval_id, result.decision, result.approver)
+        events: dict[Decision, str] = {
+            "approved": "approval_granted",
+            "denied": "approval_denied",
+            "timeout": "approval_timeout",
+            "unavailable": "approval_unavailable",
+        }
+        await self._record(
+            events[result.decision],
+            req,
+            context,
+            status=result.decision,
+            approver=result.approver,
+        )
+        if result.decision == "approved":
+            self._grants[req.approval_id] = _Grant(req.args_hash, req.level)
+        return result
+
+    async def _ask(
+        self,
+        adapter: ApprovalChannel,
+        context: ToolContext,
+        req: ApprovalRequest,
+        eligible: frozenset[PrincipalId],
+        slots: TaskSlots | None,
+    ) -> ApprovalResult:
+        if slots is not None:
+            slots.release_slot(req.task_id)
+        task = asyncio.current_task()
+        cancelling = task.cancelling() if task else 0
+        deadline = asyncio.get_running_loop().time() + self._timeout
+        timer = asyncio.timeout_at(deadline)
+        try:
+            async with timer:
+                result = await adapter.request_approval(
+                    context.channel_id, req, eligible=eligible, thread_id=context.thread_id
+                )
+        except TimeoutError:
+            result = ApprovalResult("timeout")
+        except Exception:
+            logger.exception("承認の要求に失敗しました")
+            result = ApprovalResult("denied")
+        # Adapter が取り消しを握りつぶして値を返しても、期限とタスクの取り消しは core が守る
+        if timer.expired() or asyncio.get_running_loop().time() >= deadline:
+            result = ApprovalResult("timeout")
+        _raise_if_cancelled(cancelling)
+        if slots is not None:
+            await slots.reacquire_slot(req.task_id)
+            _raise_if_cancelled(cancelling)
+        if result.decision == "approved" and result.approver not in eligible:
+            logger.warning("資格のない承認を拒否しました: %s", result.approver)
+            return ApprovalResult("denied", result.approver)
+        if result.decision not in ("approved", "denied", "timeout", "unavailable"):
+            return ApprovalResult("denied")
+        return result
+
+    def consume(
+        self, approval_id: str, call: ToolCall, *, context: ToolContext, level: Level
+    ) -> bool:
+        """承認を使う。1 回限りで、引数、タスク、依頼者が同じで、レベルが上がっていないこと。"""
+        grant = self._grants.pop(approval_id, None)
+        if grant is None or level > grant.level:
+            return False
+        current = self.args_hash(call, task_id=context.task_id, requester=context.requester)
+        return current == grant.args_hash
+
+    def _should_notify(self, req: ApprovalRequest) -> bool:
+        """同じ内容の通知と、同じ依頼者からの大量の通知を抑える。"""
+        now = self._monotonic()
+        self._notified = {k: t for k, t in self._notified.items() if now - t < self._window}
+        key = (req.requester, self._audit.hmac_hex(req.call.name + describe_call(req.call)))
+        if key in self._notified:
+            return False
+        if sum(1 for r, _ in self._notified if r == req.requester) >= self._window_max:
+            return False
+        self._notified[key] = now
+        return True
+
+    async def _notify_admins(
+        self, adapter: ApprovalChannel, context: ToolContext, req: ApprovalRequest
+    ) -> None:
+        if not self._should_notify(req):
+            return
+        head = (
+            "承認できる admin がいないため、ツールの実行を拒否しました。\n"
+            f"依頼者: {req.requester}\nタスク: {req.task_id}\nツール: {req.call.name}"
+        )
+        text = f"{head}\n対象: {describe_targets(req.call) or '(本文は省略)'}"
+        failed: list[PrincipalId] = []
+        admins = sorted(a for a in self._auth.admins() if a.startswith(f"{adapter.platform}:"))
+        for admin in admins:
+            try:
+                sent = await adapter.send_dm(admin, text)
+            except Exception:
+                logger.exception("DM の送信に失敗しました")
+                sent = False
+            if not sent:
+                failed.append(admin)
+        if failed and context.is_dm:
+            # 依頼者との DM に書いても admin には届かない
+            logger.warning("admin への DM に失敗し、通知できませんでした: %s", ", ".join(failed))
+        elif failed:
+            # チャンネルにはほかの人もいるので、引数は載せない
+            mentions = " ".join(adapter.mention(a) for a in failed)
+            try:
+                await adapter.send(
+                    context.channel_id, f"{mentions}\n{head}", thread_id=context.thread_id
+                )
+            except Exception:
+                logger.exception("admin への通知に失敗しました")

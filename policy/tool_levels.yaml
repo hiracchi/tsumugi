@@ -1,7 +1,7 @@
 version: 1
 # 書式: "<server>.<tool>": レベル。引数で変わるものは resolver を指定する(コード側の関数)。
 # 表にないものは L4。ワイルドカードは「読み取り専用と確認済みのサーバー全体」にだけ使う。
-# 注: M0 では読み込む実装はまだない(M1 の ToolLevels で実装する)。
+# 書き込み・実行系は、コード側(core/levels.py)でもレベルの下限を持つ。
 tools:
   wikipedia.*:                 L0
   filesystem.read_text_file:   L0
@@ -10,7 +10,7 @@ tools:
   filesystem.search_files:     L0
   filesystem.get_file_info:    L0
   filesystem.create_directory: L1
-  filesystem.move_file:        L1
+  filesystem.move_file:        { resolver: fs_move }       # 移動先がなければ L1、あれば L3
   filesystem.write_file:       { resolver: fs_write }      # 新規なら L1、既存ファイルの上書きなら L3
   filesystem.edit_file:        L3
   memory.read_graph:           L0

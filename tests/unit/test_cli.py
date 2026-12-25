@@ -52,7 +52,7 @@ def test_check_config_fails_without_env(
 def test_migrate_then_verify(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg = str(make_config(tmp_path))
     assert main(["migrate", "--config", cfg]) == 0
-    assert "[1]" in capsys.readouterr().out
+    assert "[1, 2]" in capsys.readouterr().out
     assert main(["migrate", "--config", cfg]) == 0
     assert "なし" in capsys.readouterr().out
     assert main(["audit", "verify", "--config", cfg]) == 0

@@ -37,6 +37,10 @@ jobs:
         run: uv run mypy
       - name: pytest
         run: uv run pytest --cov --cov-report=term-missing
+      - name: coverage (安全まわりは下限を高くする)
+        run: >-
+          uv run coverage report --fail-under=95
+          --include='*/core/levels.py,*/core/approval.py,*/core/gate.py,*/core/auth.py,*/core/audit.py,*/core/safety.py'
       - name: check_examples (ダミー値の検査)
         run: uv run python scripts/check_examples.py
 

@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tsumugi.core.store.db import Store
+from tsumugi.core.types import ToolCall
 
 GENESIS_HASH = "0" * 64
 MIN_HMAC_KEY_BYTES = 16
@@ -55,6 +56,13 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 _URL_USERINFO = re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")
 
 
+def _printable(text: str | None) -> str | None:
+    """対になっていないサロゲートは保存もハッシュもできないので、`\\udxxx` の表記にする。"""
+    if text is None:
+        return None
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def mask_secrets(text: str) -> str:
     """既知の秘密のパターンをマスクする。"""
     text = _URL_USERINFO.sub(MASK, text)
@@ -65,12 +73,40 @@ def mask_secrets(text: str) -> str:
 
 def _mask_value(value: Any) -> Any:
     if isinstance(value, str):
-        return mask_secrets(value)
+        return _printable(mask_secrets(value))
     if isinstance(value, dict):
-        return {str(k): _mask_value(v) for k, v in value.items()}
+        return {_printable(str(k)): _mask_value(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [_mask_value(v) for v in value]
     return value
+
+
+# 監査ログに平文で残してよい引数(対象を示すもの)。ここにないものはハッシュだけを残す
+_PLAIN_ARGS: dict[str, frozenset[str]] = {
+    "filesystem": frozenset({"path", "source", "destination", "pattern"}),
+    "fetch": frozenset({"url"}),
+    "duckduckgo": frozenset({"query"}),
+    "wikipedia": frozenset({"query", "title"}),
+    "ssh": frozenset({"command", "host"}),
+    "sftp": frozenset({"host", "path", "remote_path", "local_path"}),
+}
+MAX_PLAIN_CHARS = 4096
+
+
+def split_tool_args(call: ToolCall) -> tuple[dict[str, Any], dict[str, bytes | str]]:
+    """ツールの引数を、(平文で残す対象, ハッシュで残すもの) に分ける(4.4 節)。
+
+    ハッシュには引数全体を入れるので、切り詰めた平文や本文も照合できる。
+    """
+    keys = _PLAIN_ARGS.get(call.server, frozenset())
+    plain: dict[str, Any] = {
+        # 切り詰めの境界にまたがる秘密が残らないように、マスクしてから切る
+        k: mask_secrets(v)[:MAX_PLAIN_CHARS]
+        for k, v in call.arguments.items()
+        if k in keys and isinstance(v, str)
+    }
+    text = json.dumps(call.arguments, sort_keys=True, ensure_ascii=False, default=repr)
+    return plain, {"arguments": text.encode("utf-8", "backslashreplace")}
 
 
 def _canonical(obj: Any) -> str:
@@ -133,7 +169,7 @@ class AuditLog:
         self._clock = clock
 
     def hmac_hex(self, value: bytes | str) -> str:
-        data = value.encode("utf-8") if isinstance(value, str) else value
+        data = value.encode("utf-8", "surrogatepass") if isinstance(value, str) else value
         return hmac.new(self._key, data, hashlib.sha256).hexdigest()
 
     async def _last_hash(self, conn: Any) -> str:
@@ -173,10 +209,14 @@ class AuditLog:
             raise ValueError(f"未知の監査イベントです: {event!r}")
         if level is not None and not 0 <= int(level) <= 4:
             raise ValueError(f"承認レベルは 0〜4 です: {level!r}")
+        principal, platform, channel_id = map(_printable, (principal, platform, channel_id))
+        task_id, tool, approver, status, name = map(
+            _printable, (task_id, tool, approver, status, name)
+        )
         detail: dict[str, Any] = {
             "instance": self._instance,
             "plain": _mask_value(plain or {}),
-            "hashed": {k: self.hmac_hex(v) for k, v in (hashed or {}).items()},
+            "hashed": {_printable(k): self.hmac_hex(v) for k, v in (hashed or {}).items()},
         }
         if name is not None:
             detail["name"] = name
