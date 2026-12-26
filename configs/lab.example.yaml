@@ -54,11 +54,11 @@ llm:
 
 mcp:                               # 使うサーバーの定義だけ。承認レベルは policy/tool_levels.yaml で決まる
   servers:
-    wikipedia:   { command: uvx, args: ["wikipedia-mcp"] }
-    duckduckgo:  { command: uvx, args: ["duckduckgo-mcp-server"] }
+    wikipedia:   { command: wikipedia-mcp }
+    duckduckgo:  { command: duckduckgo-mcp-server, env: { DDG_REF_URL_THRESHOLD: "0" } } # 長い URL も出典として使う
     fetch:       { runner: builtin }          # 内蔵の fetch(リダイレクトと接続先の IP を検査する)
-    filesystem:  { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
-    memory:      { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
+    filesystem:  { scope: per_user, command: mcp-server-filesystem, args: ["${user_workspace}"] }
+    memory:      { scope: per_user, command: mcp-server-memory, env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
     code-interpreter: { scope: per_user, runner: sandbox }   # コンテナ内で実行
 
 queue:

@@ -1,0 +1,24 @@
+# tsumugi のイメージに入れる Python の MCP サーバー(版は固定する。docs/DESIGN.md 7.3 節)。
+# 本体の依存(リポジトリ直下の pyproject.toml)とは分ける。
+[project]
+name = "tsumugi-mcp-python"
+version = "0.0.0"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+dependencies = [
+    "duckduckgo-mcp-server==0.7.0",
+    "wikipedia-mcp==2.0.1",
+]
+
+[tool.uv]
+package = false
+# 乗っ取られた版を拾う危険を減らすため、公開から 7 日たった版だけで解決する(依存を含む)
+exclude-newer = "7 days"
+# 脆弱性の修正が 7 日未満の版にある場合だけの例外。2026-12-31 以降に削除する
+[tool.uv.exclude-newer-package]
+fastmcp = "2026-12-22T05:12:00Z" # GHSA-6hqr-xhrp-282v ほか 3 件
+fastmcp-slim = "2026-12-22T05:12:00Z" # 同上
+starlette = "2026-12-19T14:20:00Z" # GHSA-g2cf-gvmv-xqv6 ほか 3 件
+httpx2 = "2026-12-23T19:02:00Z" # GHSA-wwwj-544w-g5v6、GHSA-h5wf-h55x-73m2
+httpcore2 = "2026-12-23T19:02:00Z" # httpx2 2.18.2 が同じ版を要求する
+soupsieve = "2026-12-19T16:48:00Z" # GHSA-5c98-gc4v-vm2w

@@ -48,7 +48,7 @@ _MAX_LIST_PAGES = 20
 # 取り消した呼び出しのプロセスが止まるのを待つ上限。超えたら強制終了する
 STOP_WAIT_SEC = 10.0
 _KILL_WAIT_SEC = 5.0
-# LLM の API で使える名前(ワイルドカードのサーバーは、任意の名前を公開できる)
+# LLM の API で使える名前
 _TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,48}")
 
 

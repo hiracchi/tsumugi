@@ -235,7 +235,7 @@ def test_warning_single_admin_without_self_approval(tmp_path: Path) -> None:
     assert not any("admin が 1 人だけ" in w for w in loaded.warnings)
 
 
-def test_warning_unpinned_mcp(tmp_path: Path) -> None:
+def test_warning_downloading_mcp(tmp_path: Path) -> None:
     data = minimal()
     data["mcp"] = {
         "servers": {
@@ -254,7 +254,13 @@ def test_warning_unpinned_mcp(tmp_path: Path) -> None:
         }
     }
     warns = [w for w in load_config(write(tmp_path, data), ENV).warnings if "固定" in w]
-    assert sorted(w.split("'")[1] for w in warns) == ["unpinned_npx", "unpinned_uvx"]
+    # 直接の版を指定しても依存は固定されないので、npx と uvx はすべて警告する
+    assert sorted(w.split("'")[1] for w in warns) == [
+        "pinned_npx",
+        "pinned_uvx",
+        "unpinned_npx",
+        "unpinned_uvx",
+    ]
 
 
 def test_warning_permissions(tmp_path: Path) -> None:

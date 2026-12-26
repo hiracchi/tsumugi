@@ -15,7 +15,7 @@ DEFAULT_TOOLS = {
     "filesystem": ["read_text_file", "write_file", "edit_file", "list_directory",
                    "read_multiple_files"],
     "memory": ["read_graph", "create_entities", "delete_entities"],
-    "wikipedia": ["search"],
+    "wikipedia": ["search_wikipedia"],
     "duckduckgo": ["search"],
 }  # fmt: skip
 

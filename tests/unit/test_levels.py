@@ -29,9 +29,8 @@ PATH_ARGS = {
 
 @pytest.mark.parametrize("name", [n for n, v in TABLE.items() if isinstance(v, str)])
 def test_every_fixed_entry(tmp_path: Path, name: str) -> None:
-    full = name.replace("*", "search")
-    args = PATH_ARGS.get(full, {"path": "a"}) if full.startswith("filesystem.") else {}
-    assert level(call(full, **args), tmp_path) == Level[TABLE[name]]
+    args = PATH_ARGS.get(name, {"path": "a"}) if name.startswith("filesystem.") else {}
+    assert level(call(name, **args), tmp_path) == Level[TABLE[name]]
 
 
 @pytest.mark.parametrize(
@@ -45,6 +44,8 @@ def test_every_fixed_entry(tmp_path: Path, name: str) -> None:
         "wikipedia.a.b",
         "wikipedia.*",
         "wikipedia.",
+        "wikipedia.added_by_update",
+        "wikipedia.wikipedia_get_article",
     ],
 )
 def test_unlisted_is_forbidden(tmp_path: Path, name: str) -> None:
@@ -211,7 +212,7 @@ def test_ssh_is_forbidden_in_m1(tmp_path: Path) -> None:
 def test_code_interpreter_and_memory_delete(tmp_path: Path) -> None:
     assert level(call("code-interpreter.run", code="1"), tmp_path) == Level.L2
     assert level(call("memory.delete_entities"), tmp_path) == Level.L2
-    assert "wikipedia.*" in LEVELS.known_tools()
+    assert not any("*" in n for n in LEVELS.known_tools())
 
 
 def test_resolver_failure_is_forbidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,6 +243,7 @@ def test_resolver_failure_is_forbidden(tmp_path: Path, monkeypatch: pytest.Monke
         ("filesystem.*", "L0"),
         ("ssh.*", "L0"),
         ("wikipedia.*", "L1"),
+        ("wikipedia.*", "L0"),
         ("*", "L0"),
         ("memory.open_nodes", "allow"),
         ("memory.open_nodes", 0),
@@ -281,3 +283,22 @@ def test_invalid_allowlist(tmp_path: Path, domains: str) -> None:
         FetchPolicy.load(tmp_path / "f.yaml")
     with pytest.raises(PolicyError):
         FetchPolicy.load(tmp_path / "missing.yaml")
+
+
+@pytest.mark.parametrize("depth", [1, 2, 100])
+def test_directory_tree_depth_is_allowed(tmp_path: Path, depth: int) -> None:
+    c = call("filesystem.directory_tree", path=".", depth=depth)
+    assert level(c, tmp_path) == Level.L0
+
+
+@pytest.mark.parametrize("depth", [0, -1, 1.0, 1.5, "1", True, False, None, [1], {}])
+def test_directory_tree_depth_must_be_a_positive_integer(tmp_path: Path, depth: object) -> None:
+    c = call("filesystem.directory_tree", path=".", depth=depth)
+    assert level(c, tmp_path) == Level.L4
+
+
+def test_depth_does_not_widen_paths_or_other_tools(tmp_path: Path) -> None:
+    outside = call("filesystem.directory_tree", path="..", depth=1)
+    assert level(outside, tmp_path) == Level.L4
+    other = call("filesystem.list_directory", path=".", depth=1)
+    assert level(other, tmp_path) == Level.L4

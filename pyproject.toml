@@ -12,7 +12,7 @@ dependencies = [
     "google-genai>=1.0",
     "httpcore>=1.0",
     "httpx>=0.27",
-    "mcp>=2.4,<3",
+    "mcp>=2.3,<3",
     "pydantic>=2.7",
     "pypdf>=5.0",
     "pyyaml>=6.0",
@@ -73,3 +73,14 @@ branch = true
 show_missing = true
 skip_covered = false
 fail_under = 90
+
+[tool.uv]
+# 乗っ取られた版を拾う危険を減らすため、公開から 7 日たった版だけで解決する(依存を含む)
+exclude-newer = "7 days"
+# 脆弱性の修正が 7 日未満の版にある場合だけの例外(修正版の公開直後を上限にする)。
+# 7 日たてば不要になり、残すと以後の更新が止まるので、2026-12-31 以降に削除する
+[tool.uv.exclude-newer-package]
+pypdf = "2026-12-19T09:26:00Z" # GHSA-rv89-cpj4-746j
+starlette = "2026-12-19T14:20:00Z" # GHSA-g2cf-gvmv-xqv6 ほか 3 件
+httpx2 = "2026-12-23T19:02:00Z" # GHSA-wwwj-544w-g5v6、GHSA-h5wf-h55x-73m2
+httpcore2 = "2026-12-23T19:02:00Z" # httpx2 2.18.2 が同じ版を要求する

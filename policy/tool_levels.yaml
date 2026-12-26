@@ -1,9 +1,21 @@
 version: 1
 # 書式: "<server>.<tool>": レベル。引数で変わるものは resolver を指定する(コード側の関数)。
-# 表にないものは L4。ワイルドカードは「読み取り専用と確認済みのサーバー全体」にだけ使う。
+# 表にないものは L4。ワイルドカードは使えない(ツール名を 1 つずつ書く)。
 # 書き込み・実行系は、コード側(core/levels.py)でもレベルの下限を持つ。
 tools:
-  wikipedia.*:                 L0
+  # wikipedia は読み取り専用。更新で増えたツールが自動で許可されないように、1 つずつ書く。
+  # 同じ機能の別名(`wikipedia_` 付き)は載せない(L4)
+  wikipedia.search_wikipedia:             L0
+  wikipedia.get_article:                  L0
+  wikipedia.get_summary:                  L0
+  wikipedia.get_sections:                 L0
+  wikipedia.get_links:                    L0
+  wikipedia.get_coordinates:              L0
+  wikipedia.get_related_topics:           L0
+  wikipedia.summarize_article_for_query:  L0
+  wikipedia.summarize_article_section:    L0
+  wikipedia.extract_key_facts:            L0
+  wikipedia.test_wikipedia_connectivity:  L0
   filesystem.read_text_file:   L0
   filesystem.list_directory:   L0
   filesystem.directory_tree:   L0

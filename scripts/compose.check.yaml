@@ -1,0 +1,11 @@
+# scripts/check_docker.sh が compose.yaml に重ねる、検査用の上書き。
+# 制限(read_only、tmpfs、cap_drop、no-new-privileges、非 root)は compose.yaml のまま使う。
+services:
+  tsumugi-personal:
+    image: ${TSUMUGI_CHECK_IMAGE:?set TSUMUGI_CHECK_IMAGE}
+    network_mode: none # 実行時に何もダウンロードしないことを確かめる
+    restart: "no"
+    volumes:
+      - ./scripts/check_mcp_tools.py:/check/check_mcp_tools.py:ro
+      - ./mcp-servers/tools.json:/check/tools.json:ro
+      - ./configs:/check/configs:ro

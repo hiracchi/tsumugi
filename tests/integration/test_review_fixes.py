@@ -101,8 +101,8 @@ async def test_tool_result_is_kept_when_cancelled_right_after_execution(
         return row
 
     audit.record = cancel_on_success
-    harness.mcp.results["wikipedia.search"] = "実行の結果"
-    harness.local_llm.script = [tool("wikipedia.search", query="x"), text("続き")]
+    harness.mcp.results["wikipedia.search_wikipedia"] = "実行の結果"
+    harness.local_llm.script = [tool("wikipedia.search_wikipedia", query="x"), text("続き")]
     await harness.send(BOB, "x")
     await harness.idle()
     assert running

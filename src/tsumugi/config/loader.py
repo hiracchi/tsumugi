@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fcntl
 import os
-import re
 import stat
 import subprocess
 from collections.abc import Mapping
@@ -99,17 +98,8 @@ def check_file_hygiene(path: Path, *, label: str) -> list[str]:
     return warnings
 
 
-def _mcp_unpinned(command: str | None, args: list[str]) -> bool:
-    """npx / uvx で、パッケージのバージョンが固定されていないか。"""
-    if command not in {"npx", "uvx"}:
-        return False
-    pkgs = [a for a in args if not a.startswith("-") and not a.startswith("${")]
-    if not pkgs:
-        return False
-    pkg = pkgs[0]
-    if command == "npx":
-        return "@" not in pkg[1:]  # `@scope/name@1.2.3` の先頭の @ は除く
-    return not re.search(r"==|@", pkg)
+# 実行時にパッケージを取得して起動するコマンド。直接の版を指定しても、依存の版は固定されない
+_DOWNLOADING_COMMANDS = frozenset({"npx", "uvx"})
 
 
 def collect_warnings(config: TsumugiConfig) -> list[str]:
@@ -120,9 +110,10 @@ def collect_warnings(config: TsumugiConfig) -> list[str]:
             "(その admin 自身の L3 は常に拒否されます)"
         )
     for name, server in config.mcp.servers.items():
-        if _mcp_unpinned(server.command, server.args):
+        if server.command in _DOWNLOADING_COMMANDS:
             warnings.append(
-                f"MCP サーバー {name!r} のバージョンが固定されていません(最新版が使われます)"
+                f"MCP サーバー {name!r} のバージョンが固定されていません({server.command} は"
+                "実行時にダウンロードします。Docker イメージにはありません)"
             )
     return warnings
 
