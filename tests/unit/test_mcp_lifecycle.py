@@ -38,8 +38,8 @@ async def test_shared_tools_are_registered_even_if_the_starter_is_cancelled(
     starter.cancel()
     await settle()
     fake.start_gate.set()
-    assert [t.name for t in await waiter] == ["wikipedia.search"]
-    assert [t.name for t in await manager.list_tools(ALICE)] == ["wikipedia.search"]
+    assert [t.name for t in await waiter] == ["wikipedia.search_wikipedia"]
+    assert [t.name for t in await manager.list_tools(ALICE)] == ["wikipedia.search_wikipedia"]
 
 
 @pytest.mark.parametrize("how", ["cancel", "error", "timeout"])

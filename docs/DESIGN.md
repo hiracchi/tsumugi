@@ -229,11 +229,11 @@ llm:
 
 mcp:                               # 使うサーバーの定義だけ。承認レベルは全インスタンス共通の policy/tool_levels.yaml で決まる
   servers:
-    wikipedia:   { command: uvx, args: ["wikipedia-mcp"] }
-    duckduckgo:  { command: uvx, args: ["duckduckgo-mcp-server"] }
+    wikipedia:   { command: wikipedia-mcp }
+    duckduckgo:  { command: duckduckgo-mcp-server, env: { DDG_REF_URL_THRESHOLD: "0" } } # 長い URL も出典として使う
     fetch:       { runner: builtin }          # 内蔵の fetch(4.2 節)
-    filesystem:  { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
-    memory:      { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
+    filesystem:  { scope: per_user, command: mcp-server-filesystem, args: ["${user_workspace}"] }
+    memory:      { scope: per_user, command: mcp-server-memory, env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
     code-interpreter: { scope: per_user, runner: sandbox }   # コンテナ内で実行(6.4 節)
 
 queue:
@@ -323,7 +323,7 @@ bodylog: { retain_days: 90, notify_members: false }
 - `profile: lab` で `allow_cloud_fallback: true`、または `allow_self_approval: true`。
 - `policy/tool_levels.yaml` が読めない、または不正。
 - `mcp.servers` のサーバーが、レベル表に 1 つも載っていない(使えるツールが 0 件)。
-- 分離が崩れる MCP の設定: filesystem、memory、code-interpreter が `scope: per_user` でない。filesystem の起動が `npx [-y] @modelcontextprotocol/server-filesystem[@版] ${user_workspace}`(または `mcp-server-filesystem ${user_workspace}`)の形でない(許可ディレクトリを `${user_workspace}` だけにするため)。memory の `MEMORY_FILE_PATH` が `${user_memory_file}` でない。code-interpreter が `runner: sandbox` でない。`scope: shared` のサーバーがユーザー別のパスを使う。
+- 分離が崩れる MCP の設定: filesystem、memory、code-interpreter が `scope: per_user` でない。filesystem の起動が `mcp-server-filesystem ${user_workspace}`(または `npx [-y] @modelcontextprotocol/server-filesystem[@版] ${user_workspace}`)の形でない(許可ディレクトリを `${user_workspace}` だけにするため)。memory の `MEMORY_FILE_PATH` が `${user_memory_file}` でない。code-interpreter が `runner: sandbox` でない。`scope: shared` のサーバーがユーザー別のパスを使う。
 - `mcp.servers.fetch` が `runner: builtin` でない。fetch 以外で `runner: builtin` を使う。`sysinfo`(内蔵)を `mcp.servers` に書く。
 - `gemini` のプロバイダを使うプリセットに `cloud: true` がない(承認なしで外部へ送らないように)。
 - `llm.fallback_preset` が `cloud: true` のプリセットでない、または `allow_cloud_fallback: false` で指定している。
@@ -332,7 +332,7 @@ bodylog: { retain_days: 90, notify_members: false }
 
 - `allow_self_approval: false` で admin が 1 人だけ(その admin 自身の L3 は常に拒否される)。
 - MCP サーバーが公開しているツールのうち、レベル表にないもの(L4 として使えないこと、およびツール名を一覧する)。
-- MCP サーバーのバージョンが固定されていない(`npx -y` や `uvx` の最新版が使われる)。
+- MCP サーバーを `npx` や `uvx` で起動している(直接の版を指定しても依存の版は固定されず、実行時にダウンロードする。Docker イメージにはどちらもないので、起動に失敗する)。版の固定は、設定ではなく `mcp-servers/` の lockfile で行う(7.3 節)。
 - 設定ファイルや `.env` が、git の作業ツリーの中にある、または git で追跡されている(3.5 節)。
 - 設定ファイルや `.env` のパーミッションが、所有者以外に読める(`0600` または `0640` を推奨)。
 
@@ -400,7 +400,7 @@ bodylog: { retain_days: 90, notify_members: false }
 
 | レベル | ツール |
 |---|---|
-| **L0** | wikipedia(全ツール)<br>filesystem の読み取り系: `read_text_file`、`list_directory`、`directory_tree`、`search_files`、`get_file_info`<br>memory の読み取り: `read_graph`、`search_nodes`、`open_nodes`<br>サーバーの状態(CPU・GPU・メモリ。tsumugi 内蔵の `sysinfo` ツール) |
+| **L0** | wikipedia の読み取りツール(表に名前を挙げたもの。`wikipedia_` 付きの別名は除く)<br>filesystem の読み取り系: `read_text_file`、`list_directory`、`directory_tree`、`search_files`、`get_file_info`<br>memory の読み取り: `read_graph`、`search_nodes`、`open_nodes`<br>サーバーの状態(CPU・GPU・メモリ。tsumugi 内蔵の `sysinfo` ツール) |
 | **L1** | duckduckgo 検索<br>fetch(全インスタンス共通の許可ドメインリスト内。**リスト外の URL は L3**)<br>filesystem: `write_file` の**新規作成**、`create_directory`、`move_file`(**移動先がない場合**)<br>memory の書き込み: `create_entities`、`add_observations`、`create_relations`<br>SSH の読み取り系コマンド(許可リスト内。M3 以降)<br>SFTP ダウンロード(M3 以降) |
 | **L2** | code-interpreter(コンテナ内で実行)<br>memory の削除: `delete_entities`、`delete_observations`、`delete_relations` |
 | **L3** | filesystem: `edit_file`、`write_file` の**上書き**、`move_file` の**移動先が存在する場合**<br>SSH の読み取り系以外のコマンド(M3 以降)<br>SFTP アップロード(M3 以降)<br>fetch の許可ドメイン外の URL |
@@ -430,9 +430,21 @@ domains:                  # 完全一致、またはそのサブドメイン
 ```yaml
 version: 1
 # 書式: "<server>.<tool>": レベル。引数で変わるものは resolver を指定する(コード側の関数)。
-# 表にないものは L4。ワイルドカードは「読み取り専用と確認済みのサーバー全体」にだけ使う。
+# 表にないものは L4。ワイルドカードは使えない(ツール名を 1 つずつ書く)。
 tools:
-  wikipedia.*:                 L0
+  # wikipedia は読み取り専用。更新で増えたツールが自動で許可されないように、1 つずつ書く。
+  # 同じ機能の別名(`wikipedia_` 付き)は載せない(L4)
+  wikipedia.search_wikipedia:             L0
+  wikipedia.get_article:                  L0
+  wikipedia.get_summary:                  L0
+  wikipedia.get_sections:                 L0
+  wikipedia.get_links:                    L0
+  wikipedia.get_coordinates:              L0
+  wikipedia.get_related_topics:           L0
+  wikipedia.summarize_article_for_query:  L0
+  wikipedia.summarize_article_section:    L0
+  wikipedia.extract_key_facts:            L0
+  wikipedia.test_wikipedia_connectivity:  L0
   filesystem.read_text_file:   L0
   filesystem.list_directory:   L0
   filesystem.directory_tree:   L0
@@ -463,9 +475,9 @@ tools:
 
 - **引数の受け付け**: JSON として一意に表せない値、対になっていないサロゲート、32 段を超える入れ子は、解決の前に L4 として監査に残して拒否する。
 - **resolver の原則**: 判定できない、解析に失敗した、想定外の引数がある場合は、**より高いレベル(判定不能なら L4)** に倒す。
-- **レベルの下限**: 表の誤りで承認が外れないように、書き込み・実行系のツールはコード側にも下限を持つ。下限より緩い表は、起動を拒否する。表のキーの重複と、読み取り専用と確認済みでないサーバーのワイルドカードも拒否する。
+- **レベルの下限**: 表の誤りで承認が外れないように、書き込み・実行系のツールはコード側にも下限を持つ。下限より緩い表は、起動を拒否する。表のキーの重複と、ワイルドカードも拒否する。
 - **レビュー指摘(承認の漏れ)への対応**: v0.1 の `filesystem.write_*` だけの規則では、`edit_file`・`move_file`・`create_directory` が承認の対象から漏れ、personal の `"*": allow` では SSH も承認なしで通っていた。v0.2 では、(1) ツールごとに 1 つのレベルを割り当て、(2) 一覧にないものを L4 とし、(3) `"*": allow` に当たる規則を作れなくしたことで解消している。
-- **MCP サーバーの更新対策**: ワイルドカード(`wikipedia.*`)は、サーバーが更新されて新しいツールが増えたときに自動で許可されてしまう。バージョンを固定し(3.4 節の警告)、起動時に「公開されているツール一覧」と「レベル表」を突き合わせてログに出す。書き込み系のサーバーにはワイルドカードを使わず、ツール名を 1 つずつ書く。
+- **MCP サーバーの更新対策**: ワイルドカードは使わない(更新で増えたツールが自動で許可されないように、ツール名を 1 つずつ書く)。サーバーは版を固定してイメージに入れ(7.3 節)、固定した版の公開ツールの一覧(ツール名と引数名)を `mcp-servers/tools.json` に記録する。CI は、イメージの中でサーバーを起動して記録と突き合わせ、違いがあれば失敗する。版を上げるときは、記録とレベル表を見直してから更新する。起動時にも「公開されているツール一覧」と「レベル表」を突き合わせてログに出す。
 
 #### レベルの解決(resolver)の詳細
 
@@ -474,7 +486,7 @@ tools:
 | `fetch.fetch` | URL を解析し、①スキームは `https` のみ(URL は 2000 文字、クエリは 500 文字まで。超えたら L4。443 以外のポートは L3)②IP アドレスの直接指定、ローカル/プライベートアドレス、ユーザー情報付き URL は L4 ③ホスト名が共通の許可ドメインリストに一致(完全一致、またはリストにある親ドメインのサブドメイン)なら L1 ④それ以外は L3。リダイレクトは、**リダイレクト先ごとに同じ判定をやり直す**(許可ドメインから外へのリダイレクトで抜けられないようにする。MCP の fetch サーバーは使わず、tsumugi の内蔵実装(`core/tools/fetch_guard.py`)が取得する)。承認なしで追うリダイレクトは、行き先が L1 の場合だけ。それ以外は追わずに、新しい呼び出しとして判定する。長さの上限は、データを URL に載せて外へ出すのを難しくするため。名前解決の結果は、グローバルでないアドレスと、IPv4 を埋め込む IPv6(NAT64、6to4、Teredo、IPv4-mapped など)を拒否する。内蔵の fetch は、解決した IP をすべて検査し、**検査した IP に接続する**(TLS の検証と `Host` は元のホスト名)。環境変数のプロキシは使わず、大きさ(2 MiB)と時間(30 秒)に上限がある。追ったリダイレクト先も監査ログに残す(チャットには表示しない)。 |
 | `filesystem.write_file` | 呼び出し時点で、ユーザーの作業ディレクトリに対象ファイルが**存在しなければ L1**、存在すれば L3。承認後の実行の直前にもう一度判定し、**判定時と実行時でレベルが上がっていたら、承認をやり直す**(承認待ちのあいだにファイルが作られた場合の対策)。同じユーザーの filesystem の書き込みと `code-interpreter.run` は直列に実行し、再判定と実行の間に割り込まれないようにする。 |
 | `filesystem.move_file` | 移動先が**存在しなければ L1**、存在すれば L3(サーバーの実装によっては上書きになり、`write_file` の上書きの承認を迂回できるため)。`write_file` と同じく、実行の直前にもう一度判定する。 |
-| filesystem の全ツール | パスは作業ディレクトリ基準の絶対パスに正規化してから、判定、承認、実行する。作業ディレクトリの外、`..`、`~`、配下のシンボリックリンク、想定外の引数は L4。 |
+| filesystem の全ツール | パスは作業ディレクトリ基準の絶対パスに正規化してから、判定、承認、実行する。作業ディレクトリの外、`..`、`~`、配下のシンボリックリンク、想定外の引数は L4。`directory_tree` の `depth`(読む深さ)は、正の整数だけを受け付ける。 |
 | `ssh.exec`(M3 以降) | ① `SafetyChecker` のブラックリスト、危険パターン、コマンド置換に該当すれば L4 ②パイプ、`&&`、`;` で分割した各セグメントが、すべて `policy/ssh_readonly.yaml`(読み取り系の許可リスト)に一致すれば L1 ③それ以外は L3。M3 で実装するまでは、常に L4。 |
 
 #### 承認のフロー
@@ -576,7 +588,7 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
 | 本文ログからの漏えい、admin による覗き見 | admin のみ閲覧、閲覧を監査に記録、90 日で自動削除、メンバーへの告知 |
 | 他インスタンスのデータへのアクセス | コンテナ分離、`data_dir` のボリューム分離、別々の bot トークン |
 | 過負荷、暴走 | キュー上限、`max_awaiting`、タスクのタイムアウト、LLM の最大反復回数、強制終了 |
-| MCP サーバーの更新による意図しないツールの追加 | レベル表にないものは L4、バージョンの固定、起動時のツール一覧の突き合わせ |
+| MCP サーバーの更新による意図しないツールの追加 | レベル表にないものは L4(ワイルドカードなし)、版と依存を固定してイメージに入れる、公開ツールの記録と CI・起動時の突き合わせ |
 
 ---
 
@@ -648,10 +660,15 @@ tsumugi/
 ├── .pre-commit-config.yaml          # gitleaks、ダミー値の検査、ruff など(7.4 節)
 ├── .gitleaks.toml                   # gitleaks の設定(誤検出の除外は理由付きで最小限に)
 ├── .github/
-│   ├── workflows/ci.yml             # ruff、型検査、pytest、gitleaks、ダミー値の検査
+│   ├── workflows/ci.yml             # ruff、型検査、pytest、gitleaks、ダミー値の検査、Docker の検査
 │   └── CODEOWNERS                   # policy/、scripts/、.github/ の変更はオーナーのレビュー必須
 ├── Dockerfile
 ├── compose.yaml                     # インスタンスごとに 1 サービス + sandbox。ホスト側のパスは環境変数で受ける
+├── THIRD_PARTY_LICENSES.md          # イメージに含まれる第三者のソフトウェアのライセンス
+├── mcp-servers/                     # イメージに入れる MCP サーバー(版を固定。本体の依存とは別)
+│   ├── node/                        # package.json、package-lock.json
+│   ├── python/                      # pyproject.toml、uv.lock
+│   └── tools.json                   # 固定した版の公開ツールの記録
 ├── configs/                         # *.example.yaml だけを置く(実際の設定はリポジトリの外)
 │   ├── personal.example.yaml
 │   ├── research.example.yaml
@@ -668,6 +685,9 @@ tsumugi/
 ├── scripts/
 │   ├── backup.sh                    # SQLite のオンラインバックアップ
 │   ├── check_examples.py            # example 設定・docs のダミー値検査(7.4 節)
+│   ├── check_docker.sh              # ビルドしたイメージの検査(CI と同じ)
+│   ├── compose.check.yaml           # その検査で compose.yaml に重ねる上書き
+│   ├── check_mcp_tools.py           # MCP サーバーの公開ツールと記録の突き合わせ
 │   └── allowed_domains.txt          # 例や docs に書いてよいドメイン(example.com と、policy の許可ドメインなど)
 ├── sandbox/                         # code-interpreter 用のコンテナイメージと runner
 │   ├── Dockerfile
@@ -999,7 +1019,7 @@ class BodyLog:
 - 回帰: 4.7 節の脅威(プロンプトインジェクション相当の入力で、L2/L3 のツールが承認なしに実行されないこと、fetch で許可外のドメインへ出られないこと)を、テストケースとして用意する。
 - code-interpreter の実行: 実際にコンテナを起動する統合テスト(ネットワーク遮断、マウント範囲、時間・メモリの上限を確認する)は、Docker/Podman が使える環境でのみ実行するマークを付け、CI では専用のジョブで実行する。
 - Adapter のテスト: SDK 呼び出しはモックにし、イベントの正規化、文字数超過時の添付への切替、承認ボタンのクリックの資格判定を検証する。実際の Discord へ接続する確認は、手動のスモークテスト手順として文書化する。
-- CI: GitHub Actions で `ruff`、型検査、`pytest`(カバレッジ付き。`core/levels.py`、`core/approval.py`、`core/auth.py`、`core/audit.py`、`core/safety.py` は下限を高めに設定)に加えて、`gitleaks` とダミー値の検査(7.4 節)を実行する。
+- CI: GitHub Actions で `ruff`、型検査、`pytest`(カバレッジ付き。`core/levels.py`、`core/approval.py`、`core/auth.py`、`core/audit.py`、`core/safety.py` は下限を高めに設定)に加えて、`gitleaks` とダミー値の検査(7.4 節)を実行する。さらに、イメージをビルドし、`compose.yaml` と同じ制限でネットワークを切ったコンテナの中で、`check-config`、`migrate`、MCP サーバーの起動とツール一覧の突き合わせを行う(`scripts/check_docker.sh`)。
 - ダミー値の検査(`scripts/check_examples.py`)自体のテスト: 禁止パターン(17〜20 桁の ID、プライベート IP、許可外のドメインなど)を含む入力が失敗し、許可するダミー値(0 埋めの ID、`example.com` など)が通ることを、`tests/` で確認する。
 
 ### 7.3 デプロイ(Docker Compose)
@@ -1025,9 +1045,15 @@ class BodyLog:
   `TSUMUGI_LAB_DIR` などは、シェルの環境変数、またはリポジトリの外の Compose 用 `.env`(`docker compose --env-file`)で渡す。未設定のときは起動しない(`:?`)。
 - 自動再起動は `restart: unless-stopped`(aoi-project の `run.sh` の役割)。
 - コンテナは非 root で実行し、可能なら `read_only: true`(書き込みは `data_dir` と tmpfs だけ)、`cap_drop: [ALL]`、`no-new-privileges` を付ける。
-- MCP サーバー(`npx`、`uvx` で起動するもの)を同じコンテナで動かすため、イメージに Node.js と uv を含める。MCP サーバーのバージョンは固定する。
+- MCP サーバーは bot と同じコンテナで動かし、**版を固定してイメージの構築時に入れる**。実行時にはダウンロードしない。
+  - npm のサーバー(filesystem、memory)は `mcp-servers/node/` の `package.json` と lockfile で `npm ci` する(integrity を検証。インストール時スクリプトは実行しない)。
+  - Python のサーバー(wikipedia、duckduckgo)は `mcp-servers/python/` の `uv.lock` で、本体とは別の環境に入れる(ハッシュを検証。wheel だけを使う)。
+  - 実行ファイルは `/opt/mcp/bin` に置いて PATH に入れ、設定の `command` で直接起動する。イメージには Node.js の本体だけを入れ、`npm`、`npx`、`uv`、`uvx`、`pip` は入れない。
+  - 版の更新は Dependabot で追い、公開ツールの変化は CI で検出する(4.2 節)。
+  - 乗っ取られた版を拾う危険を減らすため、依存を含めて公開から 7 日たった版だけを使う(uv は `exclude-newer`、npm は `.npmrc` の `min-release-age`、Dependabot は `cooldown`)。この基準は本体の依存(`uv.lock`)にも当てる。脆弱性の修正がこれより新しい版にあるときは、そのパッケージだけを例外にする(uv は `pyproject.toml` の `exclude-newer-package` に修正版の公開直後の日時と理由を書き、7 日たったら消す。npm は解決するときだけ `--min-release-age-exclude` を指定する)。公開された advisory はデータベースへの反映が遅れることがあるので、版を古くするときは、各リポジトリの advisory とリリースノートを確認する。
+  - `/tmp` の `noexec`、`read_only`、`cap_drop` などの制限は、このために緩めない。
 - fetch は内蔵実装なので、fetch 用の MCP サーバーは要らない。`policy/` と `prompts/` はイメージに含める。
-- **既知の問題(2026-12-25 に確認)**: `compose.yaml` の `tmpfs: /tmp` は `noexec` になるため、`/tmp` に置くキャッシュから `npx`・`uvx` がサーバーを実行できず、MCP サーバーが起動しない。Discord アダプタで bot を動かす前に、サーバーをイメージの構築時に版を固定して入れるか、実行できる場所をキャッシュに使うかを決めて直す。
+- 含まれる第三者のソフトウェアとライセンスは `THIRD_PARTY_LICENSES.md` にまとめ、イメージにも入れる。イメージを配布する場合は、ライセンス本文を残す。
 - ネットワークは、bot のコンテナから外へのアウトバウンドのみ(ポートの公開なし)。LLM の接続先(研究室の GPU サーバー)へ届くネットワークを指定する。
 
 #### code-interpreter のコンテナとの関係

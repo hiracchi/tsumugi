@@ -15,6 +15,9 @@ from tsumugi.core.types import (
     PrincipalId,
 )
 
+# PDF 処理の上限（30秒）より長くする。条件がそろえばすぐ終わるので成功時の所要時間は変わらない。
+WAIT_SEC = 60
+
 
 @dataclass
 class PendingApproval:
@@ -119,7 +122,7 @@ class FakeAdapter:
 
     async def next_request(self, count: int = 1) -> PendingApproval:
         """`count` 件目の承認要求が出るまで待つ。"""
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(WAIT_SEC):
             while len(self.requests) < count:
                 self._posted.clear()
                 await self._posted.wait()

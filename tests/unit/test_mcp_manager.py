@@ -13,6 +13,7 @@ from tests.conftest import ALICE, BOB, DAVE
 from tests.fakes.mcp import FakeMCP
 from tsumugi.config.models import MCPConfig
 from tsumugi.core.isolation import UserPaths
+from tsumugi.core.levels import FetchPolicy, ToolLevels
 from tsumugi.core.mcp_manager import MCPManager, stdio_connector
 from tsumugi.core.policy import load_tool_levels
 from tsumugi.core.types import ToolCall
@@ -48,10 +49,11 @@ async def make_manager(tmp_path: Path) -> AsyncIterator[Callable[..., Any]]:
         clock = options.pop("clock", Clock())
         environ = options.pop("environ", {"PATH": "/bin", "T_TOKEN": "secret"})
         extra = {k: options.pop(k) for k in ["stop_wait_sec"] if k in options}
+        levels = options.pop("levels", None) or load_tool_levels()
         manager = MCPManager(
             MCPConfig.model_validate({"servers": servers or SERVERS, **options}),
             paths=UserPaths(tmp_path / "data"),
-            levels=load_tool_levels(),
+            levels=levels,
             run_dir=tmp_path / "data" / "mcp_run",
             connector=connector,
             environ=environ,
@@ -152,7 +154,7 @@ async def test_start_timeout(make_manager: Callable[..., MCPManager]) -> None:
             return None
 
     manager = make_manager(lambda spec: Stuck(), start_timeout_sec=1)
-    result = await manager.call(BOB, call("wikipedia.search"))
+    result = await manager.call(BOB, call("wikipedia.search_wikipedia"))
     assert "起動できません" in result.content
     assert manager.running() == []
 
@@ -165,7 +167,8 @@ async def test_real_sdk_over_stdio(
     monkeypatch.setenv("LAB_GEMINI_API_KEY", "secret")
     script = Path(__file__).parents[1] / "fakes" / "stdio_server.py"
     servers = {"wikipedia": {"command": sys.executable, "args": [str(script)]}}
-    manager = make_manager(stdio_connector, servers, environ=None)
+    levels = ToolLevels({"wikipedia.env": "L0"}, FetchPolicy([]))
+    manager = make_manager(stdio_connector, servers, environ=None, levels=levels)
     await manager.start()
     assert [t.name for t in await manager.list_tools(BOB)] == ["wikipedia.env"]
     result = await manager.call(BOB, call("wikipedia.env"))
@@ -198,12 +201,16 @@ async def test_late_release_does_not_touch_the_new_process(
     assert not (await new).is_error
 
 
-async def test_odd_tool_names_from_wildcard_server_are_hidden(
+async def test_unlisted_and_odd_tool_names_are_hidden(
     make_manager: Callable[..., MCPManager],
 ) -> None:
     fake = FakeMCP()
-    fake.tools["wikipedia"] = ["search", "a b", "x" * 100]
-    manager = make_manager(fake.connect)
+    fake.tools["wikipedia"] = ["search_wikipedia", "added_by_update", "x" * 100]
+    # 表に載っていても、LLM の API で使えない名前は見せない
+    levels = ToolLevels(
+        {"wikipedia.search_wikipedia": "L0", "wikipedia." + "x" * 100: "L0"}, FetchPolicy([])
+    )
+    manager = make_manager(fake.connect, levels=levels)
     await manager.start()
     names = [t.name for t in await manager.list_tools(BOB) if t.name.startswith("wikipedia.")]
-    assert names == ["wikipedia.search"]
+    assert names == ["wikipedia.search_wikipedia"]

@@ -24,9 +24,9 @@ llm:
   allow_cloud_fallback: false
 mcp:
   servers:
-    wikipedia:  { command: uvx, args: ["wikipedia-mcp"] }
-    filesystem: { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "${user_workspace}"] }
-    memory:     { scope: per_user, command: npx, args: ["-y", "@modelcontextprotocol/server-memory"], env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
+    wikipedia:  { command: wikipedia-mcp }
+    filesystem: { scope: per_user, command: mcp-server-filesystem, args: ["${user_workspace}"] }
+    memory:     { scope: per_user, command: mcp-server-memory, env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
 attachments:
   extra_extensions: [.pdb, .xyz, .log]
 history: { isolation: user }

@@ -179,9 +179,8 @@ class FetchPolicy:
 
 # ---- レベル表 ----
 
-_TOOL_KEY_RE = re.compile(r"[A-Za-z0-9_-]+\.(?:[A-Za-z0-9_-]+|\*)")
+_TOOL_KEY_RE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _LEVEL_NAMES = {level.name: level for level in Level}
-_WILDCARD_SERVERS = frozenset({"wikipedia"})  # 読み取り専用と確認済みのサーバー
 _RESOLVER_TOOLS = {
     "fs_write": "filesystem.write_file",
     "fs_move": "filesystem.move_file",
@@ -206,7 +205,7 @@ _MIN_LEVELS = {
 _FS_ARGS: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
     "filesystem.read_text_file": (("path",), frozenset({"head", "tail"})),
     "filesystem.list_directory": (("path",), frozenset()),
-    "filesystem.directory_tree": (("path",), frozenset({"excludePatterns"})),
+    "filesystem.directory_tree": (("path",), frozenset({"excludePatterns", "depth"})),
     "filesystem.search_files": (("path",), frozenset({"pattern", "excludePatterns"})),
     "filesystem.get_file_info": (("path",), frozenset()),
     "filesystem.create_directory": (("path",), frozenset()),
@@ -246,12 +245,7 @@ class ToolLevels:
         for name, value in tools.items():
             if not isinstance(name, str) or not _TOOL_KEY_RE.fullmatch(name):
                 raise PolicyError(f"ツール名は `<server>.<tool>` の形式にしてください: {name!r}")
-            entry = _parse_entry(name, value)
-            if name.endswith(".*") and (
-                name[:-2] not in _WILDCARD_SERVERS or entry.level != Level.L0
-            ):
-                raise PolicyError(f"{name}: ワイルドカードは読み取り専用のサーバーの L0 だけです")
-            self._entries[name] = entry
+            self._entries[name] = _parse_entry(name, value)
         if not self._entries:
             raise PolicyError("ツールが 1 つもありません")
 
@@ -278,7 +272,7 @@ class ToolLevels:
         server, _, tool = call.name.partition(".")
         if server != call.server or not tool or "." in tool or "*" in tool:
             return None
-        return self._entries.get(call.name) or self._entries.get(f"{server}.*")
+        return self._entries.get(call.name)
 
     def may_allow(self, name: str) -> bool:
         """引数しだいで L4 以外になりうるツールか(LLM に見せる一覧の判定に使う)。"""
@@ -289,8 +283,8 @@ class ToolLevels:
         return server != "filesystem" or name in _FS_ARGS
 
     def table_tools(self, server: str) -> set[str]:
-        """レベル表に名前を挙げている、`server` のツール(ワイルドカードを除く)。"""
-        return {n for n in self._entries if n.startswith(f"{server}.") and not n.endswith(".*")}
+        """レベル表に名前を挙げている、`server` のツール。"""
+        return {n for n in self._entries if n.startswith(f"{server}.")}
 
     def normalize(self, call: ToolCall, *, workspace: Path) -> ToolCall:
         """filesystem のパス引数を、作業ディレクトリ基準の絶対パスにする。
@@ -331,6 +325,10 @@ class ToolLevels:
             path_keys, others = spec
             if set(call.arguments) - set(path_keys) - others:
                 return _deny("想定外の引数")
+            if "depth" in call.arguments:  # directory_tree の読む深さ。正の整数だけ
+                depth = call.arguments["depth"]
+                if type(depth) is not int or depth < 1:  # bool は int の派生なので type で見る
+                    return _deny("depth は正の整数にしてください")
             paths = {k: check_path(call.arguments.get(k), workspace) for k in path_keys}
         if entry.level is not None:
             return LevelDecision(entry.level, "レベル表")
