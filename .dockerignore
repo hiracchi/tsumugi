@@ -29,6 +29,9 @@ blobs/
 logs/
 
 # ビルドに不要なもの
+mcp-servers/*/node_modules
+mcp-servers/*/.venv
+mcp-servers/tools.json
 .venv
 __pycache__
 *.py[cod]

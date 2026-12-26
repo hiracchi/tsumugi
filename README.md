@@ -41,6 +41,7 @@ tsumugi/
 ├── LICENSE                   # MIT
 ├── pyproject.toml
 ├── compose.yaml / Dockerfile
+├── mcp-servers/              # イメージに入れる MCP サーバー(版を固定)
 ├── configs/                  # *.example.yaml のみ(実際の設定はリポジトリの外に置く)
 ├── policy/                   # 全インスタンス共通(ツールの承認レベル表、fetch の許可ドメインなど)
 ├── sandbox/                  # code-interpreter 用のコンテナと runner
@@ -73,6 +74,46 @@ uv run mypy                              # 型検査
 uv run python scripts/check_examples.py  # ダミー値の検査(CI と同じ)
 ```
 
+### Docker を使わずに MCP サーバーを動かす
+
+Node.js 24 以上と uv が必要です。版は `mcp-servers/` の lockfile で固定しています。
+リポジトリのルートで入れて、実行ファイルを `PATH` に加えてから `tsumugi` を起動してください。
+
+```
+(cd mcp-servers/node && npm ci --omit=dev --ignore-scripts)
+(cd mcp-servers/python && uv sync --locked --no-build)
+export PATH="$PATH:$PWD/mcp-servers/node/node_modules/.bin:$PWD/mcp-servers/python/.venv/bin"
+```
+
+`PATH` の後ろに足しているのは、`python` などが本体の環境より優先されないようにするためです。
+
+### MCP サーバーの版の更新
+
+1. `mcp-servers/node/package.json` または `mcp-servers/python/pyproject.toml` の版を変え、
+   lockfile を更新します(`npm install --package-lock-only --ignore-scripts`、`uv lock`)。Dependabot の PR では更新済みです。
+   依存を含めて、公開から 7 日たった版だけで解決します(`.npmrc` の `min-release-age`。npm 11.10 以上、
+   `pyproject.toml` の `exclude-newer`。本体の依存も同じ)。脆弱性の修正が 7 日未満の版にある場合は、
+   そのパッケージだけ、`exclude-newer-package`(uv)か `--min-release-age-exclude`(npm)で例外にします。
+2. イメージをビルドして `scripts/check_docker.sh` を実行します。公開ツール(名前と引数名)が変わると失敗します。
+3. 変わった場合は、`mcp-servers/tools.json` と `policy/tool_levels.yaml` を見直します。現在の一覧は、
+   検査用のコンテナで `check_mcp_tools.py` に `--print` を付けると出力できます。
+
+2026-12-31 以降に行う更新:
+
+- npm の `minimatch`(11.0.18)と `@isaacs/nonrecursive-glob-match`(1.1.9)は、GHSA-69rp-mmxg-f33g
+  (medium、メモリの保持)の対象です。修正版の公開当日だったので、古い版にしています。影響は、使わなければ
+  止まるユーザー別の子プロセス(filesystem)に限られます。修正版(11.0.23、1.1.11)が公開から 7 日たつ
+  2027-01-01 09:36(JST)以降に、`npm update minimatch @isaacs/nonrecursive-glob-match --package-lock-only`
+  で上げてください。
+- `pygments` は本体の `uv.lock`(開発用の依存)と `mcp-servers/python/uv.lock` の両方で 2.21.0 です。
+  ReDoS の修正が入った 2.21.1 は公開から 7 日未満だったので見送りました(advisory はなく、リリースノートによる)。
+  両方で `uv lock --upgrade-package pygments` を実行して上げてください。
+- npm の `hono` は、2026-12-22 の advisory 3 件の脆弱性を修正した 4.13.28 を lockfile で固定しています。
+  修正版が公開から 7 日たつ 2026-12-29 より前に `mcp-servers/node` の lockfile を作り直すと、
+  脆弱な 4.13.27 に戻るので、それより前に作り直さないでください。作り直したら 4.13.28 以上か確かめてください。
+- `duckduckgo-mcp-server` を 0.7.1 以上に上げます(下の「既知の問題」)。
+- `pyproject.toml`(本体と `mcp-servers/python/`)の `exclude-newer-package` の例外を消します。
+
 **実際の設定と秘密は、リポジトリに入れないでください。** `configs/*.example.yaml`(ダミー値)を元に、
 リポジトリの外(例: `/etc/tsumugi/<instance>/config.yaml`、`.env`)へ作ります。
 万一入ってしまったときは [docs/INCIDENT.md](docs/INCIDENT.md) の手順に従います。脆弱性の報告は [SECURITY.md](SECURITY.md) を参照してください。
@@ -86,11 +127,24 @@ TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose up -d tsumugi-personal
 `TSUMUGI_PERSONAL_DIR` の中に、`config.yaml`(実際の設定)と `.env`(秘密)を置きます。
 コンテナは非 root(uid 10001)で動くので、`config.yaml` はそのユーザーが読める必要があります(例: グループ 10001、`0640`)。
 現時点の `tsumugi run` は、設定と policy の検証、DB の準備、期限切れのログの削除だけ行って終了します(Discord アダプタがないので、bot はまだ起動できません)。
-また、現在の `compose.yaml` では `/tmp` が `noexec` になり、`npx`・`uvx` で起動する MCP サーバーが動きません(設計書 7.3 節の既知の問題)。
+MCP サーバー(filesystem、memory、wikipedia、duckduckgo)は、版を固定してイメージに入れてあり、実行時にはダウンロードしません。
+ビルドしたイメージは、次のコマンドで検査できます(CI と同じ。ネットワークを切ったコンテナで、ダミー値の設定を使います)。
+
+```
+docker build -t tsumugi:latest .
+scripts/check_docker.sh tsumugi:latest
+```
+
+## 既知の問題
+
+- `duckduckgo-mcp-server` 0.7.0 は、DuckDuckGo 側の遮断(HTTP 202)で検索が失敗する可能性があります
+  (0.7.1 で修正。実際の検索は確認していません)。公開から 7 日の基準に合わせて 0.7.0 にしているので、
+  2026-12-31 以降に 0.7.1 以上へ上げます。
 
 ## ライセンス
 
 [MIT](LICENSE) です。Copyright (c) 2026 hiracchi。
+Docker イメージに含まれる第三者のソフトウェアは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) を参照してください。
 
 ## 未決事項
 

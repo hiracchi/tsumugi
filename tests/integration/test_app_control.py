@@ -100,7 +100,7 @@ async def test_approved_task_resumes_before_queued_ones(harness: Harness) -> Non
 
 async def test_kill(harness: Harness) -> None:
     harness.mcp.block = asyncio.Event()
-    harness.local_llm.script = [tool("wikipedia.search", query="x")]
+    harness.local_llm.script = [tool("wikipedia.search_wikipedia", query="x")]
     await harness.send(BOB, "調べて")
     await wait_until(lambda: harness.mcp.calls)
     assert "この操作は利用できません" not in await harness.command(ALICE, "queue")

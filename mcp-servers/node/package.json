@@ -1,0 +1,11 @@
+{
+  "name": "tsumugi-mcp-node",
+  "version": "0.0.0",
+  "private": true,
+  "description": "tsumugi のイメージに入れる npm の MCP サーバー(版は固定する。docs/DESIGN.md 7.3 節)",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/server-filesystem": "2.5.0",
+    "@modelcontextprotocol/server-memory": "2.2.3"
+  }
+}

@@ -1,0 +1,201 @@
+{
+  "duckduckgo": {
+    "expand_link": [
+      "token"
+    ],
+    "fetch_content": [
+      "backend",
+      "max_length",
+      "parse_mode",
+      "start_index",
+      "url"
+    ],
+    "search": [
+      "max_results",
+      "query",
+      "region"
+    ]
+  },
+  "filesystem": {
+    "append_file": [
+      "content",
+      "path"
+    ],
+    "copy_file": [
+      "destination",
+      "source"
+    ],
+    "create_directory": [
+      "path"
+    ],
+    "delete_directory": [
+      "path"
+    ],
+    "delete_file": [
+      "path"
+    ],
+    "directory_tree": [
+      "depth",
+      "excludePatterns",
+      "path"
+    ],
+    "edit_file": [
+      "dryRun",
+      "edits",
+      "path"
+    ],
+    "get_file_info": [
+      "path"
+    ],
+    "list_allowed_directories": [],
+    "list_directory": [
+      "path"
+    ],
+    "list_directory_with_sizes": [
+      "path",
+      "sortBy"
+    ],
+    "move_file": [
+      "destination",
+      "source"
+    ],
+    "read_file": [
+      "head",
+      "path",
+      "tail"
+    ],
+    "read_media_file": [
+      "path"
+    ],
+    "read_multiple_files": [
+      "paths"
+    ],
+    "read_text_file": [
+      "head",
+      "path",
+      "tail"
+    ],
+    "search_files": [
+      "excludePatterns",
+      "path",
+      "pattern"
+    ],
+    "write_file": [
+      "content",
+      "path"
+    ]
+  },
+  "memory": {
+    "add_observations": [
+      "observations"
+    ],
+    "create_entities": [
+      "entities"
+    ],
+    "create_relations": [
+      "relations"
+    ],
+    "delete_entities": [
+      "entityNames"
+    ],
+    "delete_observations": [
+      "deletions"
+    ],
+    "delete_relations": [
+      "relations"
+    ],
+    "open_nodes": [
+      "names",
+      "observationLimit"
+    ],
+    "read_graph": [
+      "entityTypes",
+      "observationLimit"
+    ],
+    "search_nodes": [
+      "limit",
+      "observationLimit",
+      "query"
+    ]
+  },
+  "wikipedia": {
+    "extract_key_facts": [
+      "count",
+      "title",
+      "topic_within_article"
+    ],
+    "get_article": [
+      "title"
+    ],
+    "get_coordinates": [
+      "title"
+    ],
+    "get_links": [
+      "title"
+    ],
+    "get_related_topics": [
+      "limit",
+      "title"
+    ],
+    "get_sections": [
+      "title"
+    ],
+    "get_summary": [
+      "title"
+    ],
+    "search_wikipedia": [
+      "limit",
+      "query"
+    ],
+    "summarize_article_for_query": [
+      "max_length",
+      "query",
+      "title"
+    ],
+    "summarize_article_section": [
+      "max_length",
+      "section_title",
+      "title"
+    ],
+    "test_wikipedia_connectivity": [],
+    "wikipedia_extract_key_facts": [
+      "count",
+      "title",
+      "topic_within_article"
+    ],
+    "wikipedia_get_article": [
+      "title"
+    ],
+    "wikipedia_get_coordinates": [
+      "title"
+    ],
+    "wikipedia_get_links": [
+      "title"
+    ],
+    "wikipedia_get_related_topics": [
+      "limit",
+      "title"
+    ],
+    "wikipedia_get_sections": [
+      "title"
+    ],
+    "wikipedia_get_summary": [
+      "title"
+    ],
+    "wikipedia_search_wikipedia": [
+      "limit",
+      "query"
+    ],
+    "wikipedia_summarize_article_for_query": [
+      "max_length",
+      "query",
+      "title"
+    ],
+    "wikipedia_summarize_article_section": [
+      "max_length",
+      "section_title",
+      "title"
+    ],
+    "wikipedia_test_wikipedia_connectivity": []
+  }
+}

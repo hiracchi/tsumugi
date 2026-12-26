@@ -38,6 +38,9 @@ logs/
 CLAUDE.local.md
 AGENTS.local.md
 
+# Node.js(mcp-servers/node)
+node_modules/
+
 # Python
 __pycache__/
 *.py[cod]

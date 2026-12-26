@@ -70,7 +70,7 @@ def _isolation_problems(name: str, server: MCPServerConfig) -> list[str]:
     if name == "filesystem" and not _only_workspace(server):
         problems.append(
             f"{label}: 許可ディレクトリは ${{user_workspace}} だけにしてください"
-            f"(`npx -y {_FILESYSTEM_PACKAGE} ${{user_workspace}}` の形)"
+            f"(`mcp-server-filesystem ${{user_workspace}}` の形)"
         )
     if name == "memory" and server.env.get("MEMORY_FILE_PATH") != "${user_memory_file}":
         problems.append(f"{label}: env.MEMORY_FILE_PATH は ${{user_memory_file}} にしてください")
