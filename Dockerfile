@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-build
 
 # npm の MCP サーバー。package-lock.json の integrity で検証し、インストール時スクリプトは実行しない
-FROM node:24-bookworm-slim AS node
+FROM node:26-bookworm-slim AS node
 WORKDIR /opt/mcp/node
 COPY mcp-servers/node/package.json mcp-servers/node/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
