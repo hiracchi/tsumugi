@@ -10,7 +10,7 @@ from typing import Any
 import httpcore
 
 from tests.conftest import ALICE, BOB, CAROL, CHANNEL, DAVE, GUILD
-from tests.fakes.adapter import FakeAdapter, PendingApproval
+from tests.fakes.adapter import WAIT_SEC, FakeAdapter, PendingApproval
 from tests.fakes.llm import FakeLLM
 from tests.fakes.mcp import FakeMCP
 from tsumugi import app as assembly
@@ -115,7 +115,7 @@ class Harness:
         )
 
     async def send(self, principal: str = BOB, text: str = "お願いします", **kw: Any) -> None:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(WAIT_SEC):
             await self.adapter.receive(self.message(principal, text, **kw))
 
     async def command(self, principal: str, command: str, **args: Any) -> str:
@@ -123,7 +123,7 @@ class Harness:
         return self.adapter.sent[-1][1]
 
     async def idle(self) -> None:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(WAIT_SEC):
             await self.core.queue.join()
 
     async def ask(self, principal: str = BOB, text: str = "お願いします", **kw: Any) -> str:
