@@ -121,12 +121,25 @@ def canonical_arguments(arguments: dict[str, Any]) -> str:
 
 def visible(text: str) -> str:
     """制御文字や書式文字を見える形にして、表示の偽装を防ぐ。"""
-    return "".join(
-        f"\\u{ord(c):04x}"
-        if c not in "\n\t" and unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
-        else c
-        for c in text
-    )
+
+    def show(c: str) -> str:
+        code = ord(c)
+        invisible = (
+            code in {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0}
+            or 0x180B <= code <= 0x180F
+            or 0xFE00 <= code <= 0xFE0F
+            or 0xE0100 <= code <= 0xE01EF
+        )
+        if not invisible and (
+            c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        ):
+            return c
+        if code <= 0xFFFF:
+            return f"\\u{code:04x}"
+        code -= 0x10000
+        return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
+
+    return "".join(show(c) for c in text)
 
 
 def shorten(text: str, head: int = _HEAD_CHARS, tail: int = _TAIL_CHARS) -> str:
@@ -141,7 +154,9 @@ def describe_call(call: ToolCall, *, full_code: bool = True, truncate: bool = Tr
     `truncate=False` は、どの引数も省略しない(全文をファイルで見せるとき)。
     """
     lines: list[str] = []
-    for key, value in call.arguments.items():
+    # LLM が引数の順序を決めるため、対象を示す引数を先にする。
+    items = sorted(call.arguments.items(), key=lambda item: item[0] not in _NEVER_TRUNCATE)
+    for key, value in items:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         keep = (
             not truncate
@@ -267,7 +282,9 @@ class ApprovalService:
         full = describe_call(call, truncate=False)
         full_text = full if full != summary else None
         if context.cloud:
-            summary += "\n注意: クラウド LLM のタスクです。ツールの結果は外部に送られます。"
+            summary = (
+                "注意: クラウド LLM のタスクです。ツールの結果は外部に送られます。\n" + summary
+            )
         return ApprovalRequest(
             approval_id=uuid.uuid4().hex,
             task_id=context.task_id,

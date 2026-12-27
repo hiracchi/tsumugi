@@ -1,22 +1,18 @@
-"""コマンドラインの入口: `tsumugi check-config|migrate|audit verify|run`。
-
-`run` は、基盤の Adapter がまだないので、設定と policy の検証、DB の準備、期限切れの削除だけを
-行って終了する(Adapter を追加したら、`create_adapters` が返すようにする)。
-"""
+"""コマンドラインの入口: `tsumugi check-config|migrate|audit verify|run`。"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from tsumugi.adapters.base import Adapter
+from tsumugi.adapters.base import Adapter, AdapterStartError
 from tsumugi.app import DB_NAME, App, protect_process_memory, run_app
 from tsumugi.config.loader import ConfigError, DataDirLock, LoadedConfig, load_config
 from tsumugi.core.audit import AuditLog
-from tsumugi.core.bodylog import BodyLog
 from tsumugi.core.policy import check_mcp_config, load_tool_levels
 from tsumugi.core.store.db import Store
 
@@ -44,26 +40,6 @@ def _audit_log(loaded: LoadedConfig, store: Store) -> AuditLog:
     )
 
 
-async def _prepare(loaded: LoadedConfig) -> list[int]:
-    """DB を用意し、期限切れの監査ログと本文ログを削除する。"""
-    cfg = loaded.config
-    admins = {p.id for p in cfg.auth.admins}
-    async with await Store.open(cfg.instance.data_dir / DB_NAME) as store:
-        audit = _audit_log(loaded, store)
-        bodylog = await BodyLog.open(
-            cfg.instance.data_dir,
-            audit=audit,
-            is_admin=admins.__contains__,
-            retain_days=cfg.bodylog.retain_days,
-        )
-        try:
-            await bodylog.purge_expired()
-            await audit.purge_expired()
-        finally:
-            await bodylog.close()
-        return store.applied_migrations
-
-
 async def _audit_verify(loaded: LoadedConfig) -> int:
     cfg = loaded.config
     async with await Store.open(cfg.instance.data_dir / DB_NAME) as store:
@@ -76,19 +52,31 @@ async def _audit_verify(loaded: LoadedConfig) -> int:
 
 
 def create_adapters(loaded: LoadedConfig) -> list[Adapter]:
-    """設定の adapters の実装を作る。Discord の実装は、次の段階で追加する。"""
-    return []
+    """設定の adapters の実装を作る。"""
+    from tsumugi.adapters.discord.adapter import DiscordAdapter
+
+    adapters: list[Adapter] = []
+    for config in loaded.config.adapters:
+        adapters.append(
+            DiscordAdapter(
+                config, loaded.env[config.token_env], loaded.config.instance.command_name
+            )
+        )
+    return adapters
 
 
 async def _serve(loaded: LoadedConfig, adapters: list[Adapter]) -> int:
-    return await run_app(await App.build(loaded, adapters))
+    app = await App.build(loaded, adapters)
+    for adapter in adapters:
+        adapter.on_fatal = app.request_restart
+    return await run_app(app)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tsumugi")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, help_ in (
-        ("run", "インスタンスを起動する(Adapter は未実装)"),
+        ("run", "インスタンスを起動する"),
         ("check-config", "設定を検証する"),
         ("migrate", "DB のマイグレーションを適用する"),
     ):
@@ -103,6 +91,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "run":
+        handler = logging.StreamHandler(sys.stderr)
+        handler.addFilter(
+            lambda record: (
+                record.levelno >= logging.WARNING
+                or (
+                    record.levelno >= logging.INFO
+                    and (record.name == "tsumugi" or record.name.startswith("tsumugi."))
+                )
+            )
+        )
+        logging.basicConfig(
+            level=logging.WARNING,
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+            handlers=[handler],
+            force=True,
+        )
+        logging.getLogger("tsumugi").setLevel(logging.INFO)
     try:
         loaded = _load(args)
         if args.command == "check-config":
@@ -116,14 +122,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "audit":
                 return asyncio.run(_audit_verify(loaded))
             # run
-            if adapters := create_adapters(loaded):
-                protect_process_memory()
-                return asyncio.run(_serve(loaded, adapters))
-            applied = asyncio.run(_prepare(loaded))
-            print(f"適用したマイグレーション: {applied or 'なし'}")
-            print("tsumugi run は未実装です(Discord の Adapter がありません)", file=sys.stderr)
-            return 2
-    except ConfigError as e:
+            adapters = create_adapters(loaded)
+            protect_process_memory()
+            return asyncio.run(_serve(loaded, adapters))
+    except (ConfigError, AdapterStartError) as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 1
 

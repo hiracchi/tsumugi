@@ -39,6 +39,13 @@ class DiscordAdapterConfig(_Base):
     allowed_channels: list[str] = Field(default_factory=list)
     allow_dm: bool = False
 
+    @model_validator(mode="after")
+    def _check_ids(self) -> Self:
+        for field in ("allowed_guilds", "allowed_channels"):
+            if any(re.fullmatch(r"[0-9]{1,20}", value) is None for value in getattr(self, field)):
+                raise ValueError(f"adapters の {field} は数字の ID で指定してください")
+        return self
+
 
 class PrincipalEntry(_Base):
     id: str  # "discord:123" のような基盤名付きの文字列
@@ -206,6 +213,9 @@ class TsumugiConfig(_Base):
 
     @model_validator(mode="after")
     def _check_policy(self) -> Self:
+        types = [adapter.type for adapter in self.adapters]
+        if len(types) != len(set(types)):
+            raise ValueError("adapters の type が重複しています")
         if not self.auth.admins:
             raise ValueError("auth.admins が 0 人です。admin を 1 人以上指定してください")
         ids = [p.id for p in (*self.auth.admins, *self.auth.members)]

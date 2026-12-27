@@ -2,7 +2,7 @@
 
 Discord(Slack は後で追加可能)のチャットからリモート操作できる、AI エージェント bot です。
 
-> 状態: **M1 の実行まわりまで**実装済みです。認可と承認、2 層の監査、ユーザーごとの分離(安全まわり)に加えて、タスクキュー、LLM(OpenAI 互換、Gemini)、MCP、内蔵の fetch と sysinfo、添付、履歴、制御コマンドがあります。**Discord アダプタがないので、bot はまだ起動できません**(M1 の残り)。設計の詳細は [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
+> 状態: **M1 の core と Discord アダプタ**を実装しています。認可と承認、2 層の監査、ユーザーごとの分離、タスクキュー、LLM、MCP、添付、履歴、制御コマンドを備えます。実機確認は [スモークテスト](docs/SMOKE_TEST.md)、設計は [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
 
 ## 目的
 
@@ -126,7 +126,10 @@ TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose up -d tsumugi-personal
 
 `TSUMUGI_PERSONAL_DIR` の中に、`config.yaml`(実際の設定)と `.env`(秘密)を置きます。
 コンテナは非 root(uid 10001)で動くので、`config.yaml` はそのユーザーが読める必要があります(例: グループ 10001、`0640`)。
-現時点の `tsumugi run` は、設定と policy の検証、DB の準備、期限切れのログの削除だけ行って終了します(Discord アダプタがないので、bot はまだ起動できません)。
+`tsumugi run` は設定を検証し、DB と各サービスを用意して Discord に接続します。
+許可サーバーにはギルドコマンドを登録し、DM が有効なら DM 専用のグローバルコマンドも登録します。
+致命的な切断時は終了し、Compose が再起動します。起動失敗時も `restart: unless-stopped` により再起動を繰り返すため、
+`docker compose logs -f tsumugi-personal` で原因を確認し、設定を修正してください。
 MCP サーバー(filesystem、memory、wikipedia、duckduckgo)は、版を固定してイメージに入れてあり、実行時にはダウンロードしません。
 ビルドしたイメージは、次のコマンドで検査できます(CI と同じ。ネットワークを切ったコンテナで、ダミー値の設定を使います)。
 

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +14,10 @@ import yaml
 
 from tests.fakes.adapter import FakeAdapter
 from tsumugi import cli
+from tsumugi.adapters.base import AdapterStartError
+from tsumugi.adapters.discord.adapter import DiscordAdapter
 from tsumugi.cli import main
+from tsumugi.config.loader import ConfigError, load_config
 from tsumugi.core.store import Store
 
 
@@ -38,6 +44,31 @@ def make_config(tmp_path: Path) -> Path:
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("T_TOKEN", "x" * 20)
     monkeypatch.setenv("T_HMAC", "h" * 32)
+
+
+@pytest.fixture
+def restore_logging() -> Iterator[None]:
+    root = logging.getLogger()
+    tsumugi = logging.getLogger("tsumugi")
+    httpx = logging.getLogger("httpx")
+    genai = logging.getLogger("google.genai")
+    handlers = root.handlers[:]
+    root_level, tsumugi_level = root.level, tsumugi.level
+    httpx_level, genai_level = httpx.level, genai.level
+    for handler in handlers:
+        root.removeHandler(handler)
+    try:
+        yield
+    finally:
+        for handler in root.handlers[:]:
+            root.removeHandler(handler)
+            handler.close()
+        for handler in handlers:
+            root.addHandler(handler)
+        root.setLevel(root_level)
+        tsumugi.setLevel(tsumugi_level)
+        httpx.setLevel(httpx_level)
+        genai.setLevel(genai_level)
 
 
 def test_check_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -82,11 +113,6 @@ def test_verify_fails_on_tamper(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert "失敗" in capsys.readouterr().err
 
 
-def test_run_is_not_implemented_in_m0(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["run", "--config", str(make_config(tmp_path))]) == 2
-    assert "未実装" in capsys.readouterr().err
-
-
 def test_data_dir_lock_blocks_second_process(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -98,7 +124,9 @@ def test_data_dir_lock_blocks_second_process(
     assert "別のプロセス" in capsys.readouterr().err
 
 
-def test_run_serves_with_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_serves_with_adapters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_logging: None
+) -> None:
     served: list[int] = []
 
     async def fake_run_app(instance: Any) -> int:
@@ -111,6 +139,121 @@ def test_run_serves_with_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(cli, "protect_process_memory", lambda: served.append(0))
     assert main(["run", "--config", str(make_config(tmp_path))]) == 0
     assert served == [0, 1]
+
+
+def test_run_configures_logging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restore_logging: None,
+) -> None:
+    logging.getLogger("httpx").setLevel("INFO")
+    logging.getLogger("google.genai").setLevel("INFO")
+
+    async def serve(*args: Any, **kwargs: Any) -> int:
+        logging.getLogger("tsumugi.test").info("接続確認")
+        logging.getLogger("httpx").info("secret URL")
+        logging.getLogger("google.genai").info("secret URL")
+        logging.getLogger("httpx").warning("警告")
+        return 0
+
+    monkeypatch.setattr(cli, "_serve", serve)
+    monkeypatch.setattr(cli, "create_adapters", lambda loaded: [FakeAdapter()])
+    monkeypatch.setattr(cli, "protect_process_memory", lambda: None)
+    assert main(["run", "--config", str(make_config(tmp_path))]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert re.search(r"\d{4}-\d\d-\d\d .* INFO tsumugi\.test 接続確認", captured.err)
+    assert "WARNING httpx 警告" in captured.err
+    assert "secret URL" not in captured.err
+
+
+def test_check_config_does_not_configure_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("run 以外ではログを設定しない")
+
+    level = logging.getLogger("tsumugi").level
+    monkeypatch.setattr(logging, "basicConfig", fail)
+    assert main(["check-config", "--config", str(make_config(tmp_path))]) == 0
+    assert logging.getLogger("tsumugi").level == level
+
+
+def test_create_discord_adapter(tmp_path: Path) -> None:
+    path = make_config(tmp_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["instance"]["command_name"] = "test"
+    data["adapters"][0]["allow_dm"] = True
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    loaded = load_config(path)
+    adapters = cli.create_adapters(loaded)
+    assert len(adapters) == 1
+    assert isinstance(adapters[0], DiscordAdapter)
+    assert adapters[0]._token == "x" * 20
+    assert adapters[0].tree.get_command("test") is not None
+
+
+@pytest.mark.parametrize("field", ["allowed_guilds", "allowed_channels"])
+def test_check_config_rejects_non_numeric_ids(
+    tmp_path: Path, field: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = make_config(tmp_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["adapters"][0][field] = ["secret-id"]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=field) as error:
+        load_config(path)
+    assert "secret-id" not in str(error.value)
+    assert main(["check-config", "--config", str(path)]) == 1
+    output = capsys.readouterr().err
+    assert field in output
+    assert "secret-id" not in output
+
+
+async def test_serve_connects_fatal_to_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loaded = load_config(make_config(tmp_path))
+    adapter = DiscordAdapter(loaded.config.adapters[0], "dummy", "tg")
+    fake = FakeAdapter()
+
+    class FakeApp:
+        def __init__(self) -> None:
+            self.restart_requested = False
+
+        @classmethod
+        async def build(cls, *args: Any, **kwargs: Any) -> FakeApp:
+            return cls()
+
+        def request_restart(self) -> None:
+            self.restart_requested = True
+
+    async def run(instance: FakeApp) -> int:
+        assert adapter.on_fatal is not None
+        assert fake.on_fatal == adapter.on_fatal
+        adapter.on_fatal()
+        assert instance.restart_requested
+        return 3
+
+    monkeypatch.setattr(cli, "App", FakeApp)
+    monkeypatch.setattr(cli, "run_app", run)
+    assert await cli._serve(loaded, [adapter, fake]) == 3
+
+
+def test_run_reports_adapter_start_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restore_logging: None,
+) -> None:
+    async def fail(*args: Any, **kwargs: Any) -> int:
+        raise AdapterStartError("Discord の起動に失敗しました")
+
+    monkeypatch.setattr(cli, "_serve", fail)
+    monkeypatch.setattr(cli, "protect_process_memory", lambda: None)
+    assert main(["run", "--config", str(make_config(tmp_path))]) == 1
+    assert "エラー: Discord の起動に失敗しました" in capsys.readouterr().err
 
 
 def test_protect_process_memory_blocks_proc_access() -> None:

@@ -39,6 +39,7 @@ class FakeAdapter:
     max_message_chars = 2000
 
     def __init__(self) -> None:
+        self.on_fatal: Callable[[], None] | None = None
         self.sent: list[tuple[str, str]] = []
         self.files: list[tuple[str, str, bytes]] = []
         self.edits: list[tuple[MessageRef, str]] = []
