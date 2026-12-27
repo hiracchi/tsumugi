@@ -116,6 +116,18 @@ def test_no_admins_rejected() -> None:
     assert "admins" in validate_errors(data)
 
 
+def test_no_adapters_rejected() -> None:
+    data = minimal()
+    data["adapters"] = []
+    assert "adapters" in validate_errors(data)
+
+
+def test_duplicate_adapter_type_rejected() -> None:
+    data = minimal()
+    data["adapters"].append({"type": "discord", "token_env": "OTHER_TOKEN"})
+    assert "重複" in validate_errors(data)
+
+
 def test_duplicate_principal_rejected() -> None:
     data = minimal()
     data["auth"]["members"] = [{"id": "discord:0000000000000000003", "name": "dup"}]

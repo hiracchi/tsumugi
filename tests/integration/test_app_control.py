@@ -250,6 +250,56 @@ async def test_signal_stops_the_app(make: Factory) -> None:
         assert await running == 0
 
 
+async def test_signal_during_start_cancels_start_and_stops(
+    make: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = await make(start=False)
+    original_stop = harness.core.stop
+    entered, cancelled, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def start() -> None:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def stop() -> None:
+        await original_stop()
+        stopped.set()
+
+    monkeypatch.setattr(harness.core, "start", start)
+    monkeypatch.setattr(harness.core, "stop", stop)
+    running = asyncio.create_task(assembly.run_app(harness.core))
+    await entered.wait()
+    os.kill(os.getpid(), signal.SIGTERM)
+    async with asyncio.timeout(1):
+        assert await running == 0
+    assert cancelled.is_set()
+    assert stopped.is_set()
+
+
+async def test_start_failure_still_propagates(
+    make: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = await make(start=False)
+    original_stop = harness.core.stop
+    stopped = asyncio.Event()
+
+    async def start() -> None:
+        raise RuntimeError("起動失敗")
+
+    async def stop() -> None:
+        await original_stop()
+        stopped.set()
+
+    monkeypatch.setattr(harness.core, "start", start)
+    monkeypatch.setattr(harness.core, "stop", stop)
+    with pytest.raises(RuntimeError, match="起動失敗"):
+        await assembly.run_app(harness.core)
+    assert stopped.is_set()
+
+
 async def test_adapters_must_match_config(harness: Harness) -> None:
     config = TsumugiConfig.model_validate(raw_config(harness.data_dir / "x"))
     with pytest.raises(ValueError, match="Adapter"):

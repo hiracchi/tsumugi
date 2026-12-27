@@ -9,7 +9,7 @@ import pytest
 
 from tests.conftest import ALICE, BOB, CAROL, DAVE, STRANGER, Env
 from tests.fakes.adapter import PendingApproval
-from tsumugi.core.approval import canonical_arguments, describe_call
+from tsumugi.core.approval import canonical_arguments, describe_call, visible
 from tsumugi.core.types import ApprovalResult, Level, ToolCall
 
 CODE = "code-interpreter.run"  # L2
@@ -277,7 +277,61 @@ def test_summary() -> None:
 async def test_cloud_notice(env: Env) -> None:
     call = env.call(CODE, code="1")
     request = env.approvals.build_request(call, Level.L2, env.context(cloud=True))
+    assert request.summary.startswith("注意:")
     assert "外部" in request.summary
+    assert request.full_text is None
+
+
+def test_targets_first_in_both_descriptions() -> None:
+    call = ToolCall(
+        "filesystem", "write", {"content": "x" * 2000, "path": "/p", "url": "u", "other": "y"}
+    )
+    for truncate in (True, False):
+        result = describe_call(call, truncate=truncate)
+        assert result.startswith("path: /p\nurl: u\ncontent: ")
+        assert result.endswith("\nother: y")
+
+
+async def test_full_request_keeps_order_and_cloud_notice_only_in_summary(env: Env) -> None:
+    call = ToolCall("filesystem", "write", {"content": "x" * 2000, "path": "/p"})
+    context = env.context(cloud=True)
+    req = env.approvals.build_request(call, Level.L3, context)
+    assert req.summary.startswith("注意:")
+    assert req.full_text is not None
+    assert req.full_text.startswith("path: /p\ncontent: ")
+    assert "注意:" not in req.full_text
+    assert req.args_hash == env.approvals.args_hash(
+        call, task_id=context.task_id, requester=context.requester
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        0x034F,
+        0x115F,
+        0x1160,
+        0x17B4,
+        0x17B5,
+        0x180B,
+        0x180F,
+        0x2800,
+        0x3164,
+        0xFE00,
+        0xFE0F,
+        0xFFA0,
+        0xE0100,
+        0xE01EF,
+    ],
+)
+def test_invisible_characters_are_escaped(code: int) -> None:
+    if code <= 0xFFFF:
+        expected = f"\\u{code:04x}"
+    else:
+        value = code - 0x10000
+        expected = f"\\u{0xD800 + (value >> 10):04x}\\u{0xDC00 + (value & 0x3FF):04x}"
+    assert visible(chr(code)) == expected
+    assert visible("日本語😀") == "日本語😀"
 
 
 @pytest.mark.parametrize("profile", ["lab", "personal"])

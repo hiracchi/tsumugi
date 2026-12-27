@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import logging
 import signal
@@ -287,10 +288,23 @@ async def run_app(app: App) -> int:
     signals = (signal.SIGINT, signal.SIGTERM)
     for sig in signals:
         loop.add_signal_handler(sig, app.stopping.set)
+    start = asyncio.create_task(app.start())
+    stopping = asyncio.create_task(app.stopping.wait())
     try:
-        await app.start()
-        await app.stopping.wait()
+        done, _ = await asyncio.wait((start, stopping), return_when=asyncio.FIRST_COMPLETED)
+        if start in done:
+            await start
+            await stopping
+        else:
+            start.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await start
     finally:
+        if not start.done():
+            start.cancel()
+            await asyncio.gather(start, return_exceptions=True)
+        stopping.cancel()
+        await asyncio.gather(stopping, return_exceptions=True)
         await app.stop()
         for sig in signals:
             loop.remove_signal_handler(sig)

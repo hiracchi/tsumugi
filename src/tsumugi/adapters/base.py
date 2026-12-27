@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol
 
 from tsumugi.core.approval import ApprovalChannel
 from tsumugi.core.types import InboundMessage, MessageRef, PrincipalId
+
+
+class AdapterStartError(Exception):
+    """Adapter の起動に失敗したとき。"""
 
 
 class InboundHandler(Protocol):
@@ -26,6 +31,8 @@ class Adapter(ApprovalChannel, Protocol):
     """
 
     max_message_chars: int
+    on_fatal: Callable[[], None] | None
+    """復旧できない切断の通知先。起動前に設定する。"""
 
     async def start(self, handler: InboundHandler) -> None:
         """接続して、受信を `handler` に渡し始める。準備ができたら戻る(受信は裏で続ける)。"""
