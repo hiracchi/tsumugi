@@ -60,3 +60,8 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Activity の試作: 映像と、映像を埋め込んだ 1 ファイル版はコミットしない
+activity/media/
+activity/dist/
+activity/**/*.mp4

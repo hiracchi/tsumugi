@@ -1,0 +1,517 @@
+:root {
+  --bg: #050b17;
+  --text: #e8f1ff;
+  --muted: #9db2d1;
+  --accent: #5fb4ff;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(ellipse at 40% 35%, #0c1c36 0%, var(--bg) 70%);
+  color: var(--text);
+  font-family: system-ui, "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", sans-serif;
+}
+
+body[data-state="listening"] { --accent: #6fe3d2; }
+body[data-state="thinking"],
+body[data-state="running"] { --accent: #a99bff; }
+body[data-state="waiting"] { --accent: #8fd0ff; }
+body[data-state="approval"] { --accent: #ffc247; }
+body[data-state="speaking"] { --accent: #6fd0ff; }
+body[data-state="done"] { --accent: #6fe39a; }
+body[data-state="error"] { --accent: #ff7a7a; }
+body[data-state="offline"] { --accent: #8b93a3; }
+
+.screen {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+}
+
+/* 横長: 映像の右に状態を並べる */
+.scene {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  gap: 3cqw;
+}
+
+.stage-area {
+  flex: 0 1 85cqh;
+  min-width: 0;
+  max-width: 62cqw;
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/*
+ * 映像は 720x1280。枠を幅:高さ = 0.85 に固定すると、高さの約 2〜68% が映り、
+ * 顔(約 5〜20%)と差し出した手(約 45〜62%)が切れない。
+ */
+.stage {
+  position: relative;
+  width: min(100cqw, 85cqh);
+  height: min(100cqh, 100cqw / 0.85);
+  isolation: isolate;
+}
+
+.stage video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 5%;
+  opacity: 0;
+  /* 端を背景になじませる */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent, #000 9%, #000 91%, transparent),
+    linear-gradient(to bottom, transparent, #000 3%, #000 86%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent, #000 9%, #000 91%, transparent),
+    linear-gradient(to bottom, transparent, #000 3%, #000 86%, transparent);
+  mask-composite: intersect;
+}
+
+.stage video.visible {
+  opacity: 1;
+}
+
+/* 重ね合わせ(opacity)は app.js で行う */
+.stage video {
+  transition: filter 0.25s linear;
+}
+
+body[data-state="offline"] .stage video {
+  filter: brightness(0.5) grayscale(0.85);
+}
+
+.play-button,
+.media-error {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 14%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 92%;
+  padding: 0.6em 1.2em;
+  border: 2px solid var(--text);
+  border-radius: 999px;
+  background: rgb(5 11 23 / 0.88);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.play-button {
+  cursor: pointer;
+}
+
+.media-error {
+  border-radius: 12px;
+}
+
+.status {
+  flex: 0 1 46cqw;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(4px, 3cqh, 18px);
+  padding-right: 2cqw;
+}
+
+.status-icon {
+  display: grid;
+  place-items: center;
+  width: 1.8em;
+  height: 1.8em;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: clamp(16px, 7cqh, 40px);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.status-label {
+  font-size: clamp(22px, min(13cqh, 7cqw), 64px);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.status-description {
+  color: var(--muted);
+  font-size: clamp(12px, min(5.5cqh, 3.4cqw), 22px);
+  line-height: 1.6;
+  word-break: auto-phrase;
+}
+
+.status-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 承認待ち: 映像が待機と似ているので、枠、形、文字で区別する */
+body[data-state="approval"]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  border: clamp(4px, 1.6vmin, 10px) solid var(--accent);
+  pointer-events: none;
+}
+
+body[data-state="approval"] .status-icon {
+  border-radius: 8px;
+  background: var(--accent);
+  color: #1b1200;
+}
+
+body[data-state="approval"] .status-label {
+  padding: 0.05em 0.35em;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #1b1200;
+}
+
+body[data-state="approval"] .status-description {
+  color: var(--text);
+}
+
+body[data-state="approval"]::after,
+body[data-state="approval"] .status-icon {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.55; }
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom));
+}
+
+.state-buttons {
+  display: contents;
+}
+
+.controls button {
+  padding: 6px 12px;
+  border: 1px solid #35517d;
+  border-radius: 8px;
+  background: #0d1a31;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.85rem;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.controls button[aria-pressed="true"] {
+  border-color: var(--text);
+  background: #2a4c80;
+  font-weight: 700;
+}
+
+.controls button:focus-visible,
+.play-button:focus-visible,
+.picker-button:focus-visible,
+.picker-toast-close:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 縦長: 映像の下に状態を置く */
+@container (max-aspect-ratio: 1/1) {
+  .scene {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .stage-area {
+    flex: 1 1 0;
+    min-height: 0;
+    max-width: none;
+  }
+
+  .status {
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 12px 12px;
+    text-align: center;
+  }
+
+  .status-icon {
+    display: none;
+  }
+
+  .status-label {
+    font-size: clamp(22px, 9cqw, 48px);
+  }
+
+  .status-description {
+    font-size: clamp(12px, 4cqw, 20px);
+  }
+}
+
+/* 小窓: 顔と状態を優先して、確認用のボタンと確認表示は出さない */
+body[data-layout="pip"] .controls,
+body[data-layout="grid"] .controls {
+  display: none;
+}
+
+body[data-layout="pip"] .diag,
+body[data-layout="grid"] .diag {
+  display: none;
+}
+
+body[data-layout="pip"] .picker-desc,
+body[data-layout="pip"] .picker-storage-note,
+body[data-layout="grid"] .picker-desc,
+body[data-layout="grid"] .picker-storage-note {
+  display: none;
+}
+
+body[data-layout="pip"] .picker-toast,
+body[data-layout="grid"] .picker-toast {
+  right: max(8px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  gap: 6px;
+  width: auto;
+  max-width: min(380px, 48vw);
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+body[data-layout="pip"] .picker-toast-body > :not(:first-child),
+body[data-layout="grid"] .picker-toast-body > :not(:first-child) {
+  display: none;
+}
+
+body[data-layout="pip"] .picker-toast-close,
+body[data-layout="grid"] .picker-toast-close {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+/* 映像が無いときの動画選択案内 */
+.picker-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 2cqh, 12px);
+  padding: clamp(6px, 3cqh, 16px);
+  overflow: auto;
+  border: 1px solid rgb(53 81 125 / 0.65);
+  border-radius: 12px;
+  background: rgb(5 11 23 / 0.86);
+  text-align: center;
+}
+
+.picker-overlay.is-dragging {
+  border-color: var(--accent);
+  background: rgb(12 28 54 / 0.92);
+}
+
+.picker-title {
+  color: var(--text);
+  font-size: clamp(13px, 4.5cqh, 22px);
+  font-weight: 700;
+  line-height: 1.3;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.picker-button {
+  max-width: 100%;
+  padding: 0.55em 1.2em;
+  border: 2px solid var(--accent);
+  border-radius: 999px;
+  background: #0d1a31;
+  color: var(--text);
+  font-family: inherit;
+  font-size: clamp(12px, 3.8cqh, 16px);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.picker-desc,
+.picker-storage-note {
+  max-width: 30ch;
+  color: var(--muted);
+  font-size: clamp(11px, 2.8cqh, 13px);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.picker-storage-note {
+  color: #ffc247;
+}
+
+@container (max-width: 260px), (max-height: 260px) {
+  .picker-overlay {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .picker-desc,
+  .picker-storage-note {
+    display: none;
+  }
+}
+
+/* 読み込み・消去の結果通知(顔を隠さないよう下端に置く) */
+.picker-toast {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(380px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px solid #35517d;
+  border-radius: 10px;
+  background: rgb(5 11 23 / 0.94);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.picker-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.picker-toast-close {
+  align-self: flex-end;
+  padding: 4px 10px;
+  border: 1px solid #35517d;
+  border-radius: 6px;
+  background: #0d1a31;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 右上の小さな確認表示。承認待ちの枠(z-index 5)の内側・下に収める */
+.diag {
+  position: fixed;
+  top: max(14px, calc(env(safe-area-inset-top) + 10px));
+  right: max(14px, calc(env(safe-area-inset-right) + 10px));
+  z-index: 4;
+  max-width: min(280px, 48vw);
+  padding: 6px 8px;
+  border: 1px solid rgb(53 81 125 / 0.7);
+  border-radius: 6px;
+  background: rgb(5 11 23 / 0.75);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* 縦長: 確認表示を顔に重ねず、確認用ボタンの下・中央に並べる */
+@media (orientation: portrait) {
+  .controls {
+    padding-bottom: 6px;
+  }
+
+  .diag {
+    position: static;
+    top: auto;
+    right: auto;
+    z-index: auto;
+    align-self: center;
+    max-width: calc(100% - 20px);
+    margin: 0 max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+}
+
+@media (max-height: 300px), (max-width: 320px) {
+  .controls,
+  .diag {
+    display: none;
+  }
+
+  .picker-desc,
+  .picker-storage-note {
+    display: none;
+  }
+
+  .picker-toast {
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    gap: 6px;
+    width: auto;
+    max-width: min(380px, 48vw);
+    padding: 6px 8px;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .picker-toast-body > :not(:first-child) {
+    display: none;
+  }
+
+  .picker-toast-close {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage video {
+    transition: none;
+  }
+
+  body[data-state="approval"]::after,
+  body[data-state="approval"] .status-icon {
+    animation: none;
+  }
+}
