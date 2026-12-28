@@ -992,7 +992,7 @@ class BodyLog:
 
 | 項目 | 選定 | 備考 |
 |---|---|---|
-| 言語 | Python 3.12 以上 | `asyncio` ベース |
+| 言語 | Python 3.12 以上 | `asyncio` ベース。決定の理由は 9.1 節の #22 |
 | パッケージ管理 | uv、`pyproject.toml`、`uv.lock` | |
 | Discord | `discord.py` | `app_commands` のグループで `/tg` を実装、`ui.View` |
 | Slack(任意・M2) | `slack-bolt`(Socket Mode) | 必要になってから |
@@ -1002,7 +1002,7 @@ class BodyLog:
 | DB | `aiosqlite` | 自前の簡単なマイグレーション |
 | 添付 | PDF のテキスト抽出(`pypdf` など)、画像は LLM(vision プリセット)へ渡す | |
 | テスト | `pytest`、`pytest-asyncio`、`pytest-cov`、`freezegun` | |
-| 静的解析 | `ruff`、`mypy` または `pyright` | |
+| 静的解析 | `ruff`、`mypy`(strict) | |
 | CI | GitHub Actions(ruff、型検査、pytest、gitleaks、ダミー値の検査) | 公開リポジトリなので Actions は無料枠の制約が小さい。7.4 節 |
 | 秘密・ダミー値の検査 | `pre-commit`、`gitleaks`、自作の `scripts/check_examples.py` | 7.4 節 |
 | 配備 | Docker Compose(インスタンスごとに 1 コンテナ) | 7.3 節 |
@@ -1222,6 +1222,7 @@ code-interpreter は、**別のコンテナ(Docker または Podman)の中で**�
 | 19 | 保存期間(旧 Q3) | 監査ログ 1 年、本文ログ 90 日(設定で変更可) | 4.4 |
 | 20 | 研究用ツール(旧 Q4) | M3 完了後に、利用状況を見て決める | 4.2、8(M4 以降) |
 | 21 | ライセンス | **MIT**。`LICENSE` の追加は M0 の作業項目(著作権者名と年は作成時にオーナーが指定)。ファイルはまだ作らない | 6.1、8(M0) |
+| 22 | プログラミング言語 | **Python 3.12 以上**。書き方は ruff と mypy strict で統一する。理由: Discord、MCP、Gemini のライブラリがそろう。LLM や外部ツールの待ち時間が中心で、言語の速さは効きにくい。研究用ツールを足しやすい。M1 までの実装とテストがある | 7.1 |
 
 ### 9.2 残る未決事項(オーナーに決めてもらう点)
 
