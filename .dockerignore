@@ -46,6 +46,7 @@ build
 tests
 docs
 scripts
+activity
 .pre-commit-config.yaml
 .gitleaks.toml
 compose.yaml

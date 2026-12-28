@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 外部への通信はしない。CSP でも塞ぐ -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<title>キャラクター映像の試作</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-state="idle">
+<main class="screen">
+  <div class="scene">
+    <div class="stage-area">
+      <div class="stage">
+        <video muted playsinline preload="auto" aria-hidden="true"></video>
+        <video muted playsinline preload="auto" aria-hidden="true"></video>
+        <button type="button" class="play-button" hidden>▶ 押して再生</button>
+        <p class="media-error" role="alert" hidden></p>
+      </div>
+    </div>
+    <section class="status" aria-live="polite">
+      <p class="status-icon" aria-hidden="true"></p>
+      <h1 class="status-label"></h1>
+      <p class="status-description"></p>
+      <p class="status-note" hidden>動きを減らす設定のため、静止画で表示しています</p>
+    </section>
+  </div>
+</main>
+<nav class="controls" aria-label="確認用の状態切り替え">
+  <div class="state-buttons"></div>
+  <button type="button" class="auto-button" aria-pressed="false">順番に自動で切り替え</button>
+</nav>
+<script src="video-source.js"></script>
+<script src="diag.js"></script>
+<script src="video-picker.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
