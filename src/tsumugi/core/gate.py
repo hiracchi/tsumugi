@@ -135,7 +135,7 @@ class ToolGate:
         """実行しないことにした呼び出しを、監査ログと本文ログに残す。"""
         try:
             arguments, with_args = canonical_arguments(call.arguments), True
-        except (ValueError, TypeError, RecursionError):
+        except ValueError, TypeError, RecursionError:
             arguments, with_args = "(不正な引数)", False
 
         async def write() -> None:
@@ -191,7 +191,7 @@ class ToolGate:
         cancelling = task.cancelling() if task else 0
         try:
             original = canonical_arguments(call.arguments)
-        except (ValueError, TypeError, RecursionError):
+        except ValueError, TypeError, RecursionError:
             await self._record(
                 call,
                 context,
@@ -285,7 +285,7 @@ class ToolGate:
             async with lock:
                 try:
                     changed = canonical_arguments(call.arguments) != original
-                except (ValueError, TypeError, RecursionError):
+                except ValueError, TypeError, RecursionError:
                     changed = True
                 if changed:
                     await self._record(

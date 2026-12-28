@@ -183,7 +183,7 @@ class DiscordAdapter:
                     ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
-        except (discord.HTTPException, discord.InteractionResponded):
+        except discord.HTTPException, discord.InteractionResponded:
             pass
 
     async def _sync(self) -> None:

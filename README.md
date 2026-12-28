@@ -63,7 +63,7 @@ tsumugi/
 
 ## 開発
 
-Python 3.12 以上と [uv](https://docs.astral.sh/uv/) が必要です。
+Python 3.14 以上と [uv](https://docs.astral.sh/uv/) が必要です。
 
 ```
 uv sync                                  # 依存のインストール
