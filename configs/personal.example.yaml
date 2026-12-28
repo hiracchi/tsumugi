@@ -13,13 +13,23 @@ llm:
   default_preset: fast
   presets:
     fast:  { provider: local-ollama, model: qwen3:14b }
-    cloud: { provider: gemini, model: gemini-3-flash, cloud: true, vision: true }
+    cloud: { provider: gemini, model: gemini-3.8-flash, cloud: true, vision: true }
+  # base_url の localhost は、Docker を使わないとき用。Docker ではコンテナ自身を指すので、
+  # コンテナから届くホスト名にする(README の「Docker Compose」)。
+  # ここに書いた provider の api_key_env は、使うプリセットがなくても設定が必要。
   providers:
     local-ollama: { kind: openai_compat, base_url: "http://localhost:11434/v1" }
     gemini:       { kind: gemini, api_key_env: PERSONAL_GEMINI_API_KEY }
   cloud_requires_admin_approval: false
   allow_cloud_fallback: true       # personal/research は任意で有効にできる
   # fallback_preset: cloud         # 指定したときだけ、ローカルの失敗時に切り替える(内容が外部に送られる)
+mcp:                               # 使うサーバーの定義。書かないと、使えるツールは sysinfo だけになる
+  servers:
+    wikipedia:  { command: wikipedia-mcp }
+    duckduckgo: { command: duckduckgo-mcp-server, env: { DDG_REF_URL_THRESHOLD: "0" } } # 長い URL も出典として使う
+    fetch:      { runner: builtin }          # 内蔵の fetch(リダイレクトと接続先の IP を検査する)
+    filesystem: { scope: per_user, command: mcp-server-filesystem, args: ["${user_workspace}"] }
+    memory:     { scope: per_user, command: mcp-server-memory, env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
 history: { isolation: user }
 audit: { hmac_key_env: PERSONAL_AUDIT_HMAC_KEY }
 bodylog: { retain_days: 90, notify_members: false }

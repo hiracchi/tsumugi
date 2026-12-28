@@ -15,7 +15,7 @@ llm:
   presets:
     fast:  { provider: gpu-ollama, model: qwen3:14b }
     heavy: { provider: gpu-vllm, model: qwen3:72b, timeout_sec: 900 }
-    cloud: { provider: gemini, model: gemini-3-flash, cloud: true, vision: true }
+    cloud: { provider: gemini, model: gemini-3.8-flash, cloud: true, vision: true }
   providers:
     gpu-ollama: { kind: openai_compat, base_url: "http://gpu.example.com:11434/v1" }
     gpu-vllm:   { kind: openai_compat, base_url: "http://gpu.example.com:8000/v1" }

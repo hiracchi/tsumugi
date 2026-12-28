@@ -209,6 +209,16 @@ async def _bounded_cleanup(
         logger.warning("承認画面の後始末が時間切れになりました")
 
 
+def _caption(heading: str, names: list[str]) -> str:
+    """承認資料の説明文。長いファイル名は中央を省略して、Discord の上限に収める。"""
+    shown = [_single_line(name) for name in names]
+    # 1 行は、ファイル名のほかにバッククォート 2 つと改行
+    if discord_length(heading) + sum(discord_length(n) + 3 for n in shown) > _MESSAGE_LIMIT:
+        limit = (_MESSAGE_LIMIT - discord_length(heading)) // len(shown) - 3
+        shown = [_middle_omitted(n, limit) if discord_length(n) > limit else n for n in shown]
+    return heading + "\n".join(f"`{name}`" for name in shown)
+
+
 def _batches(files: list[ApprovalFile], size_limit: int) -> list[list[ApprovalFile]]:
     batches: list[list[ApprovalFile]] = []
     current: list[ApprovalFile] = []
@@ -250,8 +260,8 @@ async def request_approval(
     async def send_files(batch: list[ApprovalFile], number: int, total: int) -> None:
         uploads = [discord.File(io.BytesIO(file.data), filename=file.filename) for file in batch]
         try:
-            caption = f"{identity}\n承認資料 {number}/{total}:\n" + "\n".join(
-                f"`{_single_line(file.filename)}`" for file in batch
+            caption = _caption(
+                f"{identity}\n承認資料 {number}/{total}:\n", [file.filename for file in batch]
             )
             sent = await destination.send(
                 caption,

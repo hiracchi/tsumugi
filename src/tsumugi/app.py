@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import ctypes
 import logging
 import signal
@@ -233,7 +232,9 @@ class App:
             self._closers.append(adapter.stop)
             await adapter.start(self.dispatcher)
         for job in interrupted:
+            # 通知の途中で止まった分は、次の起動で通知する
             await self._notify_interrupted(job)
+            await self.queue.mark_notified(job.id)
         self._closers.append(self.queue.stop)
         self.queue.start(self._runner)
 
@@ -297,11 +298,14 @@ async def run_app(app: App) -> int:
             await stopping
         else:
             start.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await start
+            # `await start` は、外からの取り消しと区別できないので使わない
+            await asyncio.wait((start,))
+            if not start.cancelled():
+                start.result()
     finally:
         if not start.done():
-            start.cancel()
+            if not start.cancelling():  # 起動の後片付けを、二重の取り消しで中断しない
+                start.cancel()
             await asyncio.gather(start, return_exceptions=True)
         stopping.cancel()
         await asyncio.gather(stopping, return_exceptions=True)

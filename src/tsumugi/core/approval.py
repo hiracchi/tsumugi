@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 import unicodedata
 import uuid
@@ -119,10 +120,34 @@ def canonical_arguments(arguments: dict[str, Any]) -> str:
     return json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def visible(text: str) -> str:
-    """制御文字や書式文字を見える形にして、表示の偽装を防ぐ。"""
+# 直後の U+FE0F(絵文字として表示する指定)を、そのまま表示してよい記号の範囲
+_EMOJI_BASE = re.compile(
+    "[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u2199\u21a9\u21aa\u231a-\u23fa\u24c2"
+    "\u25aa-\u25fe\u2600-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299"
+    "\U0001f000-\U0001faff]"
+)
 
-    def show(c: str) -> str:
+
+def _is_emoji_selector(text: str, index: int) -> bool:
+    """`text[index]` が、絵文字の直後の U+FE0F か。"""
+    if text[index] != "\ufe0f" or index == 0:
+        return False
+    base = text[index - 1]
+    if base in "0123456789#*":  # キーキャップ(1️⃣ など)
+        return text[index + 1 : index + 2] == "\u20e3"
+    return _EMOJI_BASE.fullmatch(base) is not None
+
+
+def visible(text: str, *, strict: bool = False) -> str:
+    """制御文字や書式文字を見える形にして、表示の偽装を防ぐ。
+
+    絵文字の直後の U+FE0F だけは、そのまま残す。`strict=True` は例外を設けない
+    (パスや URL など、見た目が同じ別の対象を区別する必要があるもの)。
+    """
+
+    def show(index: int, c: str) -> str:
+        if not strict and _is_emoji_selector(text, index):
+            return c
         code = ord(c)
         invisible = (
             code in {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0}
@@ -139,7 +164,7 @@ def visible(text: str) -> str:
         code -= 0x10000
         return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
 
-    return "".join(show(c) for c in text)
+    return "".join(show(i, c) for i, c in enumerate(text))
 
 
 def shorten(text: str, head: int = _HEAD_CHARS, tail: int = _TAIL_CHARS) -> str:
@@ -165,8 +190,9 @@ def describe_call(call: ToolCall, *, full_code: bool = True, truncate: bool = Tr
         )
         if not keep:
             text = shorten(text)
-        name = visible(key).replace("\n", "\\u000a").replace("\t", "\\u0009")
-        lines.append(f"{name}: " + visible(text).replace("\n", "\n    "))
+        name = visible(key, strict=True).replace("\n", "\\u000a").replace("\t", "\\u0009")
+        shown = visible(text, strict=key in _NEVER_TRUNCATE)
+        lines.append(f"{name}: " + shown.replace("\n", "\n    "))
     return "\n".join(lines)
 
 
@@ -174,7 +200,7 @@ def describe_targets(call: ToolCall) -> str:
     """通知用: 対象を示す引数だけを、秘密をマスクして短くする(本文は載せない)。"""
     plain, _ = split_tool_args(call)
     return ", ".join(
-        f"{k}={shorten(mask_secrets(visible(str(v))), 200, 50)}".replace("\n", " ")
+        f"{k}={shorten(mask_secrets(visible(str(v), strict=True)), 200, 50)}".replace("\n", " ")
         for k, v in plain.items()
     )
 

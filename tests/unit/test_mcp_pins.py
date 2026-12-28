@@ -72,3 +72,10 @@ def test_differences_reports_every_change() -> None:
         "gone: 起動できないか、設定にありません",
         "new: 記録にありません",
     ]
+
+
+def test_image_user_and_group_have_the_same_fixed_id() -> None:
+    """config.yaml を「グループ 10001、0640」で読ませる案内と、イメージを一致させる。"""
+    dockerfile = (Path(__file__).parents[2] / "Dockerfile").read_text("utf-8")
+    assert "groupadd --system --gid 10001 tsumugi" in dockerfile
+    assert "--uid 10001 --gid 10001" in dockerfile

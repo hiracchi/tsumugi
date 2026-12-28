@@ -124,6 +124,53 @@ def test_data_dir_lock_blocks_second_process(
     assert "別のプロセス" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("command", ["check-config", "run"])
+def test_short_hmac_key_is_a_clear_error(
+    tmp_path: Path,
+    command: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restore_logging: None,
+) -> None:
+    monkeypatch.setenv("T_HMAC", "tiny-secret")
+    monkeypatch.setattr(cli, "create_adapters", lambda loaded: [FakeAdapter()])
+    monkeypatch.setattr(cli, "protect_process_memory", lambda: None)
+    assert main([command, "--config", str(make_config(tmp_path))]) == 1
+    output = capsys.readouterr()
+    assert "T_HMAC" in output.err
+    assert "16 バイト" in output.err
+    assert "tiny-secret" not in output.out + output.err
+
+
+def test_verify_works_while_data_dir_is_in_use(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tsumugi.config.loader import DataDirLock
+
+    cfg = str(make_config(tmp_path))
+    assert main(["migrate", "--config", cfg]) == 0
+    with DataDirLock(tmp_path / "data"):
+        assert main(["audit", "verify", "--config", cfg]) == 0
+    assert "OK" in capsys.readouterr().out
+
+
+def test_verify_does_not_create_a_missing_db(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["audit", "verify", "--config", str(make_config(tmp_path))]) == 1
+    assert "DB がありません" in capsys.readouterr().err
+    assert not (tmp_path / "data").exists()
+
+
+def test_verify_reports_an_unreadable_db(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "tsumugi.db").write_bytes(b"not a database" * 100)
+    assert main(["audit", "verify", "--config", str(make_config(tmp_path))]) == 1
+    assert "監査ログの検証: 失敗" in capsys.readouterr().err
+
+
 def test_run_serves_with_adapters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_logging: None
 ) -> None:

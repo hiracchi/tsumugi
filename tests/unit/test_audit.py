@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from freezegun import freeze_time
@@ -238,6 +239,51 @@ async def test_purge_keeps_chain_verifiable_with_checkpoint(store: Store) -> Non
     assert (await audit.verify_report()).checked == 3
     # 期限内だけなら、何も削除しない
     assert await audit.purge_expired() == 0
+
+
+async def test_verify_reads_one_snapshot_while_another_process_purges(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """チェックポイントと行の読み取りの間に整理が走っても、改ざんと誤判定しない。"""
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    now = {"t": t0}
+    audit = AuditLog(store, instance="x", hmac_key=KEY, retain_days=30, clock=lambda: now["t"])
+    await audit.record("tool_call")
+    now["t"] = t0 + timedelta(days=40)
+    await audit.record("tool_call")
+
+    async with await Store.open_readonly(store.path) as reader:
+        verifier = AuditLog(reader, instance="x", hmac_key=KEY)
+        fetchone = reader.fetchone
+
+        async def purge_after_checkpoint(sql: str, *args: Any) -> Any:
+            row = await fetchone(sql, *args)
+            assert await audit.purge_expired() == 1
+            return row
+
+        monkeypatch.setattr(reader, "fetchone", purge_after_checkpoint)
+        report = await verifier.verify_report()
+    assert report.ok, report.error
+    assert report.checked == 2
+
+
+async def test_readonly_store_ignores_uncommitted_rows_and_cannot_write(
+    audit: AuditLog, store: Store
+) -> None:
+    await fill(audit, 2)
+    async with store.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO audit_events (ts, event, detail_json, prev_hash, hash)"
+            " VALUES ('', 'tool_call', '{}', 'x', 'y')"
+        )
+        async with await Store.open_readonly(store.path) as reader:
+            report = await AuditLog(reader, instance="test", hmac_key=KEY).verify_report()
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                async with reader.read_transaction() as ro:
+                    await ro.execute("DELETE FROM audit_events")
+        await conn.execute("DELETE FROM audit_events WHERE hash = 'y'")
+    assert report.ok
+    assert report.checked == 2
 
 
 async def test_purge_all_expired_then_append(store: Store) -> None:

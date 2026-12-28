@@ -15,6 +15,7 @@ import yaml
 from pydantic import ValidationError
 
 from tsumugi.config.models import TsumugiConfig
+from tsumugi.core.audit import MIN_HMAC_KEY_BYTES
 
 
 class ConfigError(Exception):
@@ -57,10 +58,18 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 
 
 def resolve_env(config: TsumugiConfig, environ: Mapping[str, str]) -> dict[str, str]:
-    """設定が参照する環境変数の値を解決する。未設定または空のものがあれば ConfigError。"""
+    """設定が参照する環境変数の値を解決する。
+
+    未設定または空のものがある場合と、監査の HMAC 鍵が短すぎる場合は ConfigError(値は出さない)。
+    """
     missing = [n for n in config.env_refs() if not environ.get(n)]
     if missing:
         raise ConfigError([f"環境変数 {n} が未設定です" for n in missing])
+    hmac_env = config.audit.hmac_key_env
+    if len(environ[hmac_env].encode("utf-8", "surrogateescape")) < MIN_HMAC_KEY_BYTES:
+        raise ConfigError(
+            [f"環境変数 {hmac_env} の値(HMAC 鍵)は {MIN_HMAC_KEY_BYTES} バイト以上にしてください"]
+        )
     return {n: environ[n] for n in config.env_refs()}
 
 
@@ -127,7 +136,8 @@ def load_config(
     """設定ファイルを読み込んで検証する。不正なら ConfigError(起動を拒否する)。
 
     `environ` を省略すると `os.environ` を使う。`env_file` は、置き場所とパーミッションの
-    警告のためだけに使う(中身は読まない)。
+    警告のためだけに使う(中身は読まない)。CLI は `.env` を読まず、その場所も知らないので
+    渡さない(Compose では `.env` がコンテナから見えない)。
     """
     cfg_path = Path(path)
     raw = _read_yaml(cfg_path)

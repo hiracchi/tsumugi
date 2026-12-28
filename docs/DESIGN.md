@@ -220,7 +220,7 @@ llm:
       vision: true                 # 画像を扱えるモデル
     cloud:
       provider: gemini
-      model: gemini-3-flash
+      model: gemini-3.8-flash
       cloud: true                  # 外部へ送信される
       vision: true
   providers:
@@ -276,13 +276,20 @@ llm:
   default_preset: fast
   presets:
     fast:  { provider: local-ollama, model: qwen3:14b }
-    cloud: { provider: gemini, model: gemini-3-flash, cloud: true, vision: true }
+    cloud: { provider: gemini, model: gemini-3.8-flash, cloud: true, vision: true }
   providers:
     local-ollama: { kind: openai_compat, base_url: "http://localhost:11434/v1" }
     gemini:       { kind: gemini, api_key_env: PERSONAL_GEMINI_API_KEY }
   cloud_requires_admin_approval: false
   allow_cloud_fallback: true       # personal/research は任意で有効にできる
   # fallback_preset: cloud         # 指定したときだけ、ローカルの失敗時に切り替える(内容が外部に送られる)
+mcp:
+  servers:
+    wikipedia:  { command: wikipedia-mcp }
+    duckduckgo: { command: duckduckgo-mcp-server, env: { DDG_REF_URL_THRESHOLD: "0" } }
+    fetch:      { runner: builtin }
+    filesystem: { scope: per_user, command: mcp-server-filesystem, args: ["${user_workspace}"] }
+    memory:     { scope: per_user, command: mcp-server-memory, env: { MEMORY_FILE_PATH: "${user_memory_file}" } }
 history: { isolation: user }
 audit: { hmac_key_env: PERSONAL_AUDIT_HMAC_KEY }
 bodylog: { retain_days: 90, notify_members: false }
@@ -321,8 +328,9 @@ bodylog: { retain_days: 90, notify_members: false }
 起動時に pydantic で設定を検証し、次の場合は**起動を拒否**する。
 
 - 参照している環境変数が未設定。
+- 監査の HMAC 鍵(`audit.hmac_key_env` の値)が 16 バイト未満。
 - `admins` が 0 人。許可ユーザー(admins と members の合計)が 0 人。
-- 同じ `data_dir` を使う別プロセスがある(ロックファイルで検出)。
+- 同じ `data_dir` を使う別プロセスがある(ロックファイルで検出。読み取りだけの `audit verify` は対象外)。
 - `profile: lab` で `allow_cloud_fallback: true`、または `allow_self_approval: true`。
 - `policy/tool_levels.yaml` が読めない、または不正。
 - `mcp.servers` のサーバーが、レベル表に 1 つも載っていない(使えるツールが 0 件)。
@@ -336,8 +344,10 @@ bodylog: { retain_days: 90, notify_members: false }
 - `allow_self_approval: false` で admin が 1 人だけ(その admin 自身の L3 は常に拒否される)。
 - MCP サーバーが公開しているツールのうち、レベル表にないもの(L4 として使えないこと、およびツール名を一覧する)。
 - MCP サーバーを `npx` や `uvx` で起動している(直接の版を指定しても依存の版は固定されず、実行時にダウンロードする。Docker イメージにはどちらもないので、起動に失敗する)。版の固定は、設定ではなく `mcp-servers/` の lockfile で行う(7.3 節)。
-- 設定ファイルや `.env` が、git の作業ツリーの中にある、または git で追跡されている(3.5 節)。
-- 設定ファイルや `.env` のパーミッションが、所有者以外に読める(`0600` または `0640` を推奨)。
+- 設定ファイルが、git の作業ツリーの中にある、または git で追跡されている(3.5 節)。
+- 設定ファイルのパーミッションが広い(所有者以外が書ける、または所有者とグループ以外が読める。`0600` または `0640` を推奨)。
+
+`.env` の置き場所とパーミッションは検査しない。tsumugi は `.env` を読まず(Compose などが環境変数にして渡す)、コンテナからは `.env` が見えないため。利用者がリポジトリの外に `0600` で置く。
 
 ### 3.5 設定と秘密の置き場所(公開リポジトリ前提)
 
@@ -365,7 +375,7 @@ bodylog: { retain_days: 90, notify_members: false }
 4. **コミット前の検査(pre-commit)**: `gitleaks`(秘密の検出)と、ダミー値の検査(`scripts/check_examples.py`)を実行する(7.4 節)。
 5. **CI でも同じ検査を実行**し、失敗したらマージできないようにする。GitHub の secret scanning と push protection を有効にする(7.4 節)。
 6. **誤って入ったときの手順**(トークンの即時再発行、履歴の書き換え)を文書化する(7.4 節)。
-7. **実行時の検査**(3.4 節の警告): 設定ファイルが git の作業ツリーの中にある、追跡されている、パーミッションが広い場合に警告する。
+7. **実行時の検査**(3.4 節の警告): 設定ファイルが git の作業ツリーの中にある、追跡されている、パーミッションが広い場合に警告する(`.env` は検査しない)。
 
 ---
 
@@ -538,7 +548,7 @@ SSH などシェルに渡す文字列は、レベルの判定とは別に `Safet
   - **ハッシュで残すもの**: 人の入力本文、LLM の回答、書き込む内容、実行するコード、memory の検索語(外部へ出ず、個人の内容が入りやすいため。全文は本文ログに残る)
   - 添付は、ファイル名、サイズ、ハッシュだけ
 - **ハッシュの作り方**: 短い入力は、通常の SHA-256 だと総当たりで元の文が推測できるため、インスタンスごとの秘密鍵(`audit.hmac_key_env`)を使った **HMAC-SHA256** にする(9.3 節。採用済み)。
-- **ハッシュチェーン**: 各行に `prev_hash` を持たせ、`hash = SHA256(prev_hash || 行の正規化した内容)` とする。途中の行の改ざん、削除を検出できる。`tsumugi audit verify` で検証する。
+- **ハッシュチェーン**: 各行に `prev_hash` を持たせ、`hash = SHA256(prev_hash || 行の正規化した内容)` とする。途中の行の改ざん、削除を検出できる。`tsumugi audit verify` で検証する。検証は DB を読み取り専用で開き、1 つの読み取りトランザクションで読むので、bot の動作中でも実行できる(その時点までに確定した行が対象)。
 - **保存期間の整理**: 期限を過ぎた行を削除するときは、削除した最後の行のハッシュを「チェックポイント」行として残し、以降のチェーンが検証できるようにする。
 - 先頭ハッシュを外部(別ホスト、JSON Lines の外部出力など)に定期的に出力できるようにする(DB ごと差し替えられた場合の検知用。オプション)。
 - 秘密情報(トークン、API キー)は書かない。SSH コマンドや URL に秘密が含まれる可能性があるため、既知のパターンはマスクする。長い値は、マスクしてから切り詰める。
@@ -1049,7 +1059,7 @@ class BodyLog:
 
   `TSUMUGI_LAB_DIR` などは、シェルの環境変数、またはリポジトリの外の Compose 用 `.env`(`docker compose --env-file`)で渡す。未設定のときは起動しない(`:?`)。
 - 自動再起動は `restart: unless-stopped`(aoi-project の `run.sh` の役割)。
-- コンテナは非 root で実行し、可能なら `read_only: true`(書き込みは `data_dir` と tmpfs だけ)、`cap_drop: [ALL]`、`no-new-privileges` を付ける。
+- コンテナは非 root(uid、gid とも 10001)で実行し、可能なら `read_only: true`(書き込みは `data_dir` と tmpfs だけ)、`cap_drop: [ALL]`、`no-new-privileges` を付ける。
 - MCP サーバーは bot と同じコンテナで動かし、**版を固定してイメージの構築時に入れる**。実行時にはダウンロードしない。
   - npm のサーバー(filesystem、memory)は `mcp-servers/node/` の `package.json` と lockfile で `npm ci` する(integrity を検証。インストール時スクリプトは実行しない)。
   - Python のサーバー(wikipedia、duckduckgo)は `mcp-servers/python/` の `uv.lock` で、本体とは別の環境に入れる(ハッシュを検証。wheel だけを使う)。

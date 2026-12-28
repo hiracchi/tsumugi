@@ -398,7 +398,9 @@ class TaskQueue:
                 ),
             )
 
-    async def _persist(self, job: Job, *, finished: bool = False) -> None:
+    async def _persist(
+        self, job: Job, *, finished: bool = False, keep_payload: str | None = None
+    ) -> None:
         """今の状態を書く。値はトランザクションの中で読むので、順序が前後しても最新になる。"""
         async with self._store.transaction() as conn:
             await conn.execute(
@@ -414,20 +416,23 @@ class TaskQueue:
             )
             if finished:
                 await conn.execute(
-                    "UPDATE tasks SET finished_at = ?, payload = NULL WHERE id = ?",
-                    (_now(), job.id),
+                    "UPDATE tasks SET finished_at = ?, payload = ? WHERE id = ?",
+                    (_now(), keep_payload, job.id),
                 )
 
     async def recover(self, allow: Callable[[InboundMessage], bool]) -> list[Job]:
         """前回の終わっていないタスクを復元する。`start` の前に 1 回だけ呼ぶ。
 
         待機中は、今の設定でも許可される(`allow`)ものだけを待機列に戻す。添付は取り直せないので、
-        添付のあるタスクは、実行中・承認待ちと同じく `interrupted` にする。interrupted にした
-        タスクを返す(依頼者に再投入を促す)。
+        添付のあるタスクは、実行中・承認待ちと同じく `interrupted` にする。
+
+        中断を依頼者に知らせる必要のあるタスクを返す(再投入を促す)。前回の起動で知らせる前に
+        止まった分も含む。知らせたら `mark_notified` を呼ぶ。
         """
+        # interrupted で payload が残っているのは、まだ知らせていないもの
         rows = await self._store.fetchall(
             "SELECT * FROM tasks WHERE status IN ('queued', 'running', 'awaiting_approval')"
-            " ORDER BY position"
+            " OR (status = 'interrupted' AND payload IS NOT NULL) ORDER BY position"
         )
         row = await self._store.fetchone("SELECT MAX(position) AS p FROM tasks")
         self._position = int(row["p"] or 0) if row is not None else 0
@@ -451,6 +456,10 @@ class TaskQueue:
                     msg.platform, msg.channel_id, r["ack_message_id"], msg.thread_id
                 )
             status: TaskStatus | None = None
+            if r["status"] == "interrupted":
+                job.status = "interrupted"
+                interrupted.append(job)
+                continue
             if r["status"] != "queued" or payload.get("attachments") or not r["payload"]:
                 status = "interrupted"
                 interrupted.append(job)
@@ -464,9 +473,25 @@ class TaskQueue:
                 self._waiting.append(job.id)
             else:
                 job.status = status
-                await self._persist(job, finished=True)
-                await self._record_stop(job, status)
+                await uncancellable(self._close_recovered(job))
         return interrupted
+
+    async def _close_recovered(self, job: Job) -> None:
+        """復元しないタスクを終了にする。中断を知らせるものは、宛先の情報だけを残す。"""
+        notice = None
+        if job.status == "interrupted":
+            notice = json.dumps({"guild_id": job.msg.guild_id, "is_dm": job.msg.is_dm})
+        await self._persist(job, finished=True, keep_payload=notice)
+        await self._record_stop(job, job.status)
+
+    async def mark_notified(self, task_id: str) -> None:
+        """中断を知らせたので、次の起動では知らせない。"""
+
+        async def clear() -> None:
+            async with self._store.transaction() as conn:
+                await conn.execute("UPDATE tasks SET payload = NULL WHERE id = ?", (task_id,))
+
+        await uncancellable(clear())
 
     async def stop(self) -> None:
         """受け付けを止め、実行中と承認待ちを中断する。待機中は、DB に残して次回復元する。"""

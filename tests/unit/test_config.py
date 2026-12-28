@@ -309,3 +309,35 @@ def test_data_dir_lock(tmp_path: Path) -> None:
     with DataDirLock(tmp_path / "d"):
         pass
     assert os.path.exists(tmp_path / "d" / DataDirLock.LOCK_NAME)
+
+
+def _example(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load((CONFIGS / name).read_text("utf-8"))
+    return data
+
+
+def test_personal_example_has_the_implemented_mcp_servers() -> None:
+    servers = _example("personal.example.yaml")["mcp"]["servers"]
+    assert set(servers) == {"wikipedia", "duckduckgo", "fetch", "filesystem", "memory"}
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
+def test_examples_use_the_confirmed_gemini_model(path: Path) -> None:
+    llm = _example(path.name)["llm"]
+    models = {
+        p["model"]
+        for p in llm["presets"].values()
+        if llm["providers"][p["provider"]]["kind"] == "gemini"
+    }
+    assert models == {"gemini-3.8-flash"}
+
+
+def test_short_hmac_key_is_rejected_without_showing_it(tmp_path: Path) -> None:
+    path = write(tmp_path, minimal())
+    with pytest.raises(ConfigError, match="T_HMAC") as error:
+        load_config(path, {**ENV, "T_HMAC": "short-secret-15"})
+    assert "16" in str(error.value)
+    assert "short-secret-15" not in str(error.value)
+    load_config(path, {**ENV, "T_HMAC": "k" * 16})
+    # 文字数ではなくバイト数で数える(日本語は 1 文字 3 バイト)
+    load_config(path, {**ENV, "T_HMAC": "鍵" * 6})

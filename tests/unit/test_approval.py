@@ -9,7 +9,7 @@ import pytest
 
 from tests.conftest import ALICE, BOB, CAROL, DAVE, STRANGER, Env
 from tests.fakes.adapter import PendingApproval
-from tsumugi.core.approval import canonical_arguments, describe_call, visible
+from tsumugi.core.approval import canonical_arguments, describe_call, describe_targets, visible
 from tsumugi.core.types import ApprovalResult, Level, ToolCall
 
 CODE = "code-interpreter.run"  # L2
@@ -395,3 +395,35 @@ async def test_memory_search_query_is_only_hashed(env: Env) -> None:
     assert all('"arguments"' in r["detail_json"] for r in rows)
     bodies = await env.bodylog.read("t1", viewer=ALICE)
     assert "個人的な話題" in (bodies[0].content or "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["⚠\ufe0f 注意", "❤\ufe0f", "✔\ufe0f", "🖥\ufe0f", "©\ufe0f", "1\ufe0f\u20e3"],
+)
+def test_emoji_variation_selector_is_shown_as_is(text: str) -> None:
+    assert visible(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("a\ufe0f", "a\\ufe0f"),
+        ("1\ufe0f", "1\\ufe0f"),
+        ("漢\ufe0f", "漢\\ufe0f"),
+        ("\u2800\ufe0f", "\\u2800\\ufe0f"),
+        ("⚠\ufe0f\ufe0f", "⚠\ufe0f\\ufe0f"),
+        ("⚠\ufe0e", "⚠\\ufe0e"),
+    ],
+)
+def test_other_variation_selectors_are_still_escaped(text: str, shown: str) -> None:
+    assert visible(text) == shown
+
+
+def test_targets_show_every_variation_selector() -> None:
+    """対象を示す引数は、見た目が同じ別の名前を区別できるようにする。"""
+    call = ToolCall(
+        "filesystem", "filesystem.write_file", {"path": "⚠\ufe0f", "content": "⚠\ufe0f"}
+    )
+    assert describe_call(call) == "path: ⚠\\ufe0f\ncontent: ⚠\ufe0f"
+    assert describe_targets(call) == "path=⚠\\ufe0f"

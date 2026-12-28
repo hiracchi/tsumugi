@@ -8,3 +8,4 @@ github.com         # policy/fetch_allowlist.yaml の許可ドメイン。リポ�
 docs.python.org    # policy/fetch_allowlist.yaml の許可ドメイン
 pypi.org           # policy/fetch_allowlist.yaml の許可ドメイン
 discord.com        # 設計上必要(Discord Developer Portal、API)
+host.docker.internal  # Docker のコンテナからホストを指す名前(README の接続先の説明)

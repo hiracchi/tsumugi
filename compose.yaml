@@ -6,8 +6,9 @@
 # TSUMUGI_PERSONAL_DIR の中身(リポジトリの外。.env は 0600 にする):
 #   config.yaml  実際の設定(configs/personal.example.yaml を元に作る)
 #   .env         秘密(bot トークン、API キー、HMAC 鍵)
-# コンテナは非 root(uid 10001)で動く。config.yaml はそのユーザーが読める必要がある
-# (例: 所有者 root、グループ 10001、パーミッション 0640)。.env は compose が読むので 0600 でよい。
+# コンテナは非 root(uid 10001、gid 10001)で動く。config.yaml はそのユーザーが読める必要がある
+# (例: グループ 10001、パーミッション 0640)。.env は compose が読むので 0600 でよい。
+# コンテナ内の localhost はコンテナ自身を指す(ホストの Ollama などには届かない。README を参照)。
 # 未設定のときは起動しない(`:?`)。
 services:
   tsumugi-personal:
