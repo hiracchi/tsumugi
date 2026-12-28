@@ -9,15 +9,24 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 from tsumugi.config.profiles import Profile, apply_profile_defaults
 from tsumugi.core.types import is_valid_principal
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 EnvName = Annotated[str, StringConstraints(pattern=_ENV_NAME_RE.pattern)]
-InstanceName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")]
+InstanceName = Annotated[str, StringConstraints(pattern=_INSTANCE_NAME_RE.pattern)]
 
 
 class _Base(BaseModel):
@@ -186,6 +195,53 @@ class BodyLogConfig(_Base):
     notify_members: bool
 
 
+class HubBridgeConfig(_Base):
+    socket: Path
+    token_env: EnvName
+
+    @model_validator(mode="after")
+    def _check_socket(self) -> Self:
+        if not self.socket.is_absolute():
+            raise ValueError("hub.bridge.socket は絶対パスで指定してください")
+        return self
+
+
+class HubDeviceAPIConfig(_Base):
+    enabled: bool = False
+
+    @model_validator(mode="after")
+    def _check_not_implemented(self) -> Self:
+        if self.enabled:
+            raise ValueError("hub.device_api はまだ実装していません")
+        return self
+
+
+class HubConfig(_Base):
+    enabled: bool = False
+    bridge: HubBridgeConfig | None = None
+    workspaces: list[str] = Field(default_factory=list)
+    device_api: HubDeviceAPIConfig = Field(default_factory=HubDeviceAPIConfig)
+
+    @model_validator(mode="after")
+    def _check_hub(self) -> Self:
+        for ws in self.workspaces:
+            if _INSTANCE_NAME_RE.fullmatch(ws) is None:
+                raise ValueError(
+                    "hub.workspaces のキー名は英数字・ハイフン・アンダースコアで"
+                    f"指定してください: {ws!r}"
+                )
+        if len(self.workspaces) != len(set(self.workspaces)):
+            raise ValueError("hub.workspaces のキー名が重複しています")
+        if self.enabled:
+            if self.bridge is None:
+                raise ValueError("hub.enabled: true には hub.bridge が必要です")
+            if not self.workspaces:
+                raise ValueError(
+                    "hub.enabled: true には hub.workspaces を 1 個以上指定してください"
+                )
+        return self
+
+
 class TsumugiConfig(_Base):
     """1 インスタンス分の設定全体。"""
 
@@ -202,6 +258,7 @@ class TsumugiConfig(_Base):
     attachments: AttachmentsConfig = Field(default_factory=AttachmentsConfig)
     audit: AuditConfig
     bodylog: BodyLogConfig
+    hub: HubConfig | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -228,11 +285,25 @@ class TsumugiConfig(_Base):
                 raise ValueError(
                     "profile: lab では approval.allow_self_approval: true にできません"
                 )
+        if self.instance.profile != "personal" and (
+            "hub" in self.model_fields_set or self.hub is not None
+        ):
+            raise ValueError(f"profile: {self.instance.profile} では hub の節を指定できません")
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_model(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # 未指定の hub が model_dump() で `hub: None` になり再検証で拒否されるのを防ぐ
+        data: dict[str, Any] = handler(self)
+        if self.hub is None and "hub" not in self.model_fields_set:
+            data.pop("hub", None)
+        return data
 
     def env_refs(self) -> list[str]:
         """設定が参照している環境変数名の一覧(重複なし、出現順)。"""
         names: list[str] = [a.token_env for a in self.adapters]
         names += [p.api_key_env for p in self.llm.providers.values() if p.api_key_env]
         names.append(self.audit.hmac_key_env)
+        if self.hub is not None and self.hub.enabled and self.hub.bridge is not None:
+            names.append(self.hub.bridge.token_env)
         return list(dict.fromkeys(names))
