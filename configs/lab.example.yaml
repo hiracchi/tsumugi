@@ -42,7 +42,7 @@ llm:
       vision: true                 # 画像を扱えるモデル
     cloud:
       provider: gemini
-      model: gemini-3-flash
+      model: gemini-3.8-flash
       cloud: true                  # 外部へ送信される
       vision: true
   providers:

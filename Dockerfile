@@ -50,7 +50,9 @@ RUN mkdir /opt/mcp/bin \
         /opt/mcp/bin/
 
 # 非 root で実行する。書き込みは /data と /tmp だけ(compose で read_only にする)
-RUN useradd --system --uid 10001 --create-home --home-dir /home/tsumugi tsumugi \
+# config.yaml を「グループ 10001、0640」で読めるように、gid も固定する
+RUN groupadd --system --gid 10001 tsumugi \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/tsumugi tsumugi \
     && mkdir -p /data /config \
     && chown tsumugi /data
 ENV HOME=/tmp \

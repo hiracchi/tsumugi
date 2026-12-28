@@ -38,6 +38,10 @@ async def uncancellable[T](operation: Awaitable[T]) -> T:
     return task.result()
 
 
+def _readonly_uri(path: Path) -> str:
+    return f"{path.resolve().as_uri()}?mode=ro"
+
+
 class Store:
     """1 つの SQLite ファイルへの接続。トランザクションは直列化される。"""
 
@@ -74,6 +78,21 @@ class Store:
         store.applied_migrations = applied
         return store
 
+    @classmethod
+    async def open_readonly(cls, path: Path) -> Self:
+        """既存の DB を読み取り専用で開く。作成もマイグレーションもしない。
+
+        WAL なので、ほかのプロセス(動作中の bot)が書き込んでいても読める。
+        """
+        conn = await aiosqlite.connect(_readonly_uri(path), uri=True, isolation_level=None)
+        conn.row_factory = aiosqlite.Row
+        try:
+            await conn.execute("PRAGMA busy_timeout = 5000")
+        except BaseException:
+            await conn.close()
+            raise
+        return cls(conn, path)
+
     async def close(self) -> None:
         await self._conn.close()
 
@@ -95,6 +114,17 @@ class Store:
                 await uncancellable(self._conn.execute("BEGIN IMMEDIATE"))
                 yield self._conn
                 await uncancellable(self._conn.execute("COMMIT"))
+            finally:
+                if self._conn.in_transaction:
+                    await uncancellable(self._conn.execute("ROLLBACK"))
+
+    @asynccontextmanager
+    async def read_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """読み取りトランザクション。中の複数の読み取りは、同じ時点の内容(スナップショット)を見る。"""
+        async with self._tx_lock:
+            try:
+                await uncancellable(self._conn.execute("BEGIN"))
+                yield self._conn
             finally:
                 if self._conn.in_transaction:
                     await uncancellable(self._conn.execute("ROLLBACK"))

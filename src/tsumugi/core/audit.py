@@ -272,12 +272,14 @@ class AuditLog:
 
     async def verify_report(self) -> VerifyReport:
         """チェーン全体を検証する。最初に見つけた不整合を報告する。"""
-        cp = await self._store.fetchone(
-            "SELECT purged_until, last_hash FROM audit_checkpoints"
-            " ORDER BY purged_until DESC LIMIT 1"
-        )
+        # チェックポイントと行を同じ時点で読む(間に追記や整理が入っても、誤判定しない)
+        async with self._store.read_transaction():
+            cp = await self._store.fetchone(
+                "SELECT purged_until, last_hash FROM audit_checkpoints"
+                " ORDER BY purged_until DESC LIMIT 1"
+            )
+            rows = await self._store.fetchall("SELECT * FROM audit_events ORDER BY id")
         expected_prev = str(cp["last_hash"]) if cp is not None else GENESIS_HASH
-        rows = await self._store.fetchall("SELECT * FROM audit_events ORDER BY id")
         checked = 0
         for r in rows:
             rid = int(r["id"])

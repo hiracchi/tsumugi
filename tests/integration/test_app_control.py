@@ -279,6 +279,115 @@ async def test_signal_during_start_cancels_start_and_stops(
     assert stopped.is_set()
 
 
+async def test_outer_cancel_during_startup_stop_is_not_swallowed(
+    make: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = await make(start=False)
+    original_stop = harness.core.stop
+    entered, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    cleaned, stopped = asyncio.Event(), asyncio.Event()
+
+    async def start() -> None:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleaning.set()
+            await release.wait()
+            cleaned.set()
+            raise
+
+    async def stop() -> None:
+        await original_stop()
+        stopped.set()
+
+    monkeypatch.setattr(harness.core, "start", start)
+    monkeypatch.setattr(harness.core, "stop", stop)
+    running = asyncio.create_task(assembly.run_app(harness.core))
+    await entered.wait()
+    os.kill(os.getpid(), signal.SIGTERM)
+    async with asyncio.timeout(1):
+        await cleaning.wait()
+    running.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    async with asyncio.timeout(1):
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    # 起動の後片付けは中断されず、全体の停止まで進む
+    assert cleaned.is_set()
+    assert stopped.is_set()
+
+
+@pytest.mark.parametrize("stage", ["mcp", "adapter"])
+async def test_interrupted_notice_survives_a_stop_during_startup(
+    make: Factory, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    first = await make()
+    async with first.core.store.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO tasks (id, principal, platform, channel_id, preset, status,"
+            " created_at, position, payload)"
+            " VALUES ('t0', ?, 'discord', '0000000000000000002', 'fast', 'running', '', 1,"
+            ' \'{"text": "secret-body", "guild_id": "0000000000000000001"}\')',
+            (BOB,),
+        )
+    await first.core.stop()
+
+    second = await make(start=False)
+    entered = asyncio.Event()
+
+    async def hang(*args: object) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    target = second.core.mcp if stage == "mcp" else second.adapter
+    monkeypatch.setattr(target, "start", hang)
+    starting = asyncio.create_task(second.core.start())
+    async with asyncio.timeout(5):
+        await entered.wait()
+    starting.cancel()
+    await asyncio.gather(starting, return_exceptions=True)
+    assert second.adapter.sent == []
+    await second.core.stop()
+
+    third = await make()
+    assert [t for _, t in third.adapter.sent if "再起動で中断" in t and "t0" in t]
+    # 本文は、中断を確定した時点で消す。通知のあとは、何も残さない
+    assert await third.rows("SELECT status, payload FROM tasks") == [("interrupted", None)]
+    assert (await third.events()).count(("task_cancelled", "interrupted")) == 1
+    await third.core.stop()
+
+    fourth = await make()
+    assert fourth.adapter.sent == []
+
+
+async def test_interrupted_row_keeps_no_body_before_notice(
+    make: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await make()
+    async with first.core.store.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO tasks (id, principal, platform, channel_id, preset, status,"
+            " created_at, position, payload)"
+            " VALUES ('t0', ?, 'discord', '0000000000000000002', 'fast', 'running', '', 1,"
+            ' \'{"text": "secret-body"}\')',
+            (BOB,),
+        )
+    await first.core.stop()
+    second = await make(start=False)
+
+    async def fail(*args: object) -> None:
+        raise RuntimeError("起動失敗")
+
+    monkeypatch.setattr(second.adapter, "start", fail)
+    with pytest.raises(RuntimeError, match="起動失敗"):
+        await second.core.start()
+    [(status, payload)] = await second.rows("SELECT status, payload FROM tasks")
+    assert status == "interrupted"
+    assert "secret-body" not in payload
+
+
 async def test_start_failure_still_propagates(
     make: Factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

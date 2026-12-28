@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -41,9 +42,17 @@ def _audit_log(loaded: LoadedConfig, store: Store) -> AuditLog:
 
 
 async def _audit_verify(loaded: LoadedConfig) -> int:
-    cfg = loaded.config
-    async with await Store.open(cfg.instance.data_dir / DB_NAME) as store:
-        report = await _audit_log(loaded, store).verify_report()
+    # 読み取り専用で開くので、data_dir のロックを取らず、bot の動作中でも検査できる
+    path = loaded.config.instance.data_dir / DB_NAME
+    if not path.is_file():
+        print(f"監査ログの検証: 失敗 DB がありません: {path}", file=sys.stderr)
+        return 1
+    try:
+        async with await Store.open_readonly(path) as store:
+            report = await _audit_log(loaded, store).verify_report()
+    except sqlite3.Error as e:
+        print(f"監査ログの検証: 失敗 DB を読み取れません: {e}", file=sys.stderr)
+        return 1
     if report.ok:
         print(f"監査ログの検証: OK({report.checked} 行、先頭ハッシュ {report.head_hash})")
         return 0
@@ -114,13 +123,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "check-config":
             print("設定は有効です")
             return 0
+        if args.command == "audit":
+            return asyncio.run(_audit_verify(loaded))
         with DataDirLock(loaded.config.instance.data_dir):
             if args.command == "migrate":
                 applied = asyncio.run(_migrate(loaded))
                 print(f"適用したマイグレーション: {applied or 'なし'}")
                 return 0
-            if args.command == "audit":
-                return asyncio.run(_audit_verify(loaded))
             # run
             adapters = create_adapters(loaded)
             protect_process_memory()

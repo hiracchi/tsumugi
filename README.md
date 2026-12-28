@@ -125,7 +125,41 @@ TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose up -d tsumugi-personal
 ```
 
 `TSUMUGI_PERSONAL_DIR` の中に、`config.yaml`(実際の設定)と `.env`(秘密)を置きます。
-コンテナは非 root(uid 10001)で動くので、`config.yaml` はそのユーザーが読める必要があります(例: グループ 10001、`0640`)。
+コンテナは非 root(uid 10001、gid 10001)で動くので、`config.yaml` はそのユーザーが読める必要があります。
+グループを 10001 にして `0640` にします。
+
+```
+sudo chgrp 10001 config.yaml && chmod 0640 config.yaml
+chmod 0600 .env
+```
+
+`.env` は compose がホスト側で読むので、コンテナからは見えません。そのため tsumugi は `.env` の置き場所と
+パーミッションを検査しません。リポジトリの外に置き、`0600` にしてください。
+監査の HMAC 鍵は 16 バイト以上にします(例: `openssl rand -hex 32`)。
+`llm.providers` に書いた provider の `api_key_env` は、その provider を使うプリセットがなくても設定が必要です。
+使わない provider は、設定から消してください。
+
+コンテナ内の `localhost` は、コンテナ自身を指します。例の `base_url`(`http://localhost:11434/v1`)のままでは、
+ホストの Ollama には届きません。コンテナから届くホスト名にしてください。同じホストの Ollama を使う場合は、
+`base_url` を `http://host.docker.internal:11434/v1` にし、Linux ではサービスに次を足します
+(`compose.override.yaml` などに書きます)。
+
+```yaml
+services:
+  tsumugi-personal:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+```
+
+このとき Ollama は、コンテナから届くアドレスで待ち受ける必要があります(`OLLAMA_HOST`。既定は `127.0.0.1` だけ)。
+外部のネットワークには公開しないでください。
+
+監査ログの検証は、bot の動作中でもできます(読み取り専用で開きます)。
+
+```
+TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal docker compose exec tsumugi-personal \
+  tsumugi audit verify --config /config/config.yaml
+```
+
 `tsumugi run` は設定を検証し、DB と各サービスを用意して Discord に接続します。
 許可サーバーにはギルドコマンドを登録し、DM が有効なら DM 専用のグローバルコマンドも登録します。
 致命的な切断時は終了し、Compose が再起動します。起動失敗時も `restart: unless-stopped` により再起動を繰り返すため、

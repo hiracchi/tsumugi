@@ -33,6 +33,7 @@ run() {
 echo "== 制限の確認"
 run sh -eu -c '
   test "$(id -u)" = 10001 || { echo "uid が 10001 ではありません" >&2; exit 1; }
+  test "$(id -g)" = 10001 || { echo "gid が 10001 ではありません" >&2; exit 1; }
   grep -Eq "^[^ ]+ / [^ ]+ ro[, ]" /proc/mounts || { echo "/ が読み取り専用ではありません" >&2; exit 1; }
   grep -Eq "^[^ ]+ /tmp tmpfs [^ ]*noexec" /proc/mounts || { echo "/tmp に noexec がありません" >&2; exit 1; }
   grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status || { echo "CapEff が 0 ではありません" >&2; exit 1; }

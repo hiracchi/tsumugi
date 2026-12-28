@@ -532,3 +532,23 @@ async def test_processed_interactions_are_bounded(monkeypatch: pytest.MonkeyPatc
     assert views.was_handled(2)
     assert views.was_handled(3)
     view.finish(ApprovalResult("denied"), "取り消し")
+
+
+@pytest.mark.parametrize("char", ["\u3164", "\U000e0100"], ids=["bmp", "supplementary"])
+async def test_attachment_names_full_of_invisible_characters_still_ask(char: str) -> None:
+    files = tuple(ApprovalFile(f"{char * 86}.txt", b"x") for _ in range(10))
+    destination = FakeDestination()
+    task = start(destination, request(files=files))
+    _, view = await destination.buttons()
+    caption = destination.messages[0]
+    assert discord_length(caption.content) <= 2000
+    assert len(caption.files) == 10
+    lines = caption.content.splitlines()[2:]
+    assert len(lines) == 10
+    for line in lines:
+        # 見えない文字は、見える形のまま。省略は明示する
+        assert char not in line
+        assert "文字を省略" in line
+        assert line.endswith(".txt`")
+    await click(view, 2)
+    assert (await task).decision == "approved"
