@@ -2,7 +2,7 @@
 # 1 インスタンス = 1 コンテナ。実際の設定と秘密はイメージに入れず、実行時にマウントする。
 # MCP サーバーはここで版を固定して入れる(mcp-servers/)。実行時にはダウンロードしない。
 
-FROM python:3.12-slim-bookworm AS uv
+FROM python:3.14-slim-bookworm AS uv
 COPY --from=ghcr.io/astral-sh/uv:0.13.14 /uv /bin/
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -33,7 +33,7 @@ COPY mcp-servers/node/package.json mcp-servers/node/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
-FROM python:3.12-slim-bookworm
+FROM python:3.14-slim-bookworm
 # 実行時にパッケージを入れることはないので、pip も外す
 RUN python -m pip uninstall --yes pip
 # npm の MCP サーバーを動かす Node.js 本体だけを入れる(npm、npx は入れない)

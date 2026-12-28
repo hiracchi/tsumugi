@@ -3,7 +3,7 @@
 [project]
 name = "tsumugi-mcp-python"
 version = "0.0.0"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.14,<3.15"
 license = "MIT"
 dependencies = [
     "duckduckgo-mcp-server==0.7.0",

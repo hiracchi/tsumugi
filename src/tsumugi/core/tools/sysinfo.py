@@ -30,7 +30,7 @@ def _memory(meminfo: Path) -> str:
             if rest.split()
         }
         total, available = values["MemTotal"], values["MemAvailable"]
-    except (OSError, ValueError, KeyError):
+    except OSError, ValueError, KeyError:
         return "メモリ: 取得できません"
     return f"メモリ: 使用 {(total - available) / 1048576:.1f} GiB / {total / 1048576:.1f} GiB"
 

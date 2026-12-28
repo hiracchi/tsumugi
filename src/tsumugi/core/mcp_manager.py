@@ -121,7 +121,7 @@ class _SdkSession:
 def _read_pid(path: Path) -> int | None:
     try:
         pid = int(path.read_text(encoding="ascii"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return pid if pid > 1 else None
 
@@ -147,7 +147,7 @@ async def stdio_connector(spec: LaunchSpec) -> AsyncIterator[MCPSession]:
                     async with send:
                         async for item in read:
                             await send.send(item)
-                except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+                except anyio.ClosedResourceError, anyio.BrokenResourceError:
                     pass
                 finally:
                     closed.set()

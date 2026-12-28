@@ -144,7 +144,7 @@ class ApprovalView(discord.ui.View):
             await interaction.response.send_message(
                 text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
             )
-        except (discord.HTTPException, discord.InteractionResponded):
+        except discord.HTTPException, discord.InteractionResponded:
             logger.warning("承認ボタンへの応答に失敗しました")
 
 

@@ -3,7 +3,7 @@ name = "tsumugi"
 version = "0.0.1"
 description = "Discord などのチャットからリモート操作できる AI エージェント bot"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "hiracchi" }]
@@ -43,7 +43,7 @@ packages = ["src/tsumugi"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 src = ["src", "tests", "scripts"]
 include = ["*.py", "*.pyi", "pyproject.toml"]  # *.md は整形しない(設計書を書き換えない)
 
@@ -54,7 +54,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "PT"]
 "tests/**" = ["RUF001", "RUF002", "RUF003", "ASYNC240"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 strict = true
 files = ["src", "scripts", "tests"]
 mypy_path = ["src"]

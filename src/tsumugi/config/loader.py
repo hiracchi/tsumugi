@@ -73,7 +73,7 @@ def _git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] |
             check=False,
             timeout=10,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
 
 
