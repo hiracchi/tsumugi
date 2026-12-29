@@ -138,3 +138,73 @@ async def test_foreign_keys_enforced(tmp_path: Path) -> None:
         with pytest.raises(sqlite3.IntegrityError):
             async with store.transaction() as conn:
                 await conn.execute("INSERT INTO c (p) VALUES (999)")
+
+
+async def test_upgrade_from_v3_to_v4_preserves_existing_data(tmp_path: Path) -> None:
+    all_migs = load_migrations()
+    v3_migs = [m for m in all_migs if m.version <= 3]
+    v4_migs = [m for m in all_migs if m.version <= 4]
+    assert [m.version for m in v3_migs] == [1, 2, 3]
+    assert [m.version for m in v4_migs] == [1, 2, 3, 4]
+
+    db_path = tmp_path / "upgrade.db"
+    async with await Store.open(db_path, migrations=v3_migs) as store, store.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO audit_events (ts, event, detail_json, prev_hash, hash)"
+            " VALUES ('2026-12-28T00:00:00+00:00', 'tool_call', '{}', ?, ?)",
+            ("0" * 64, "1" * 64),
+        )
+        await conn.execute(
+            "INSERT INTO approvals (id, task_id, tool_name, level, args_hash, requester,"
+            " requested_at) VALUES ('ap-1', 't-1', 'fetch.fetch', 3, 'h', 'discord:1',"
+            " '2026-12-28T00:00:00+00:00')"
+        )
+        await conn.execute(
+            "INSERT INTO tasks (id, principal, platform, channel_id, preset, status,"
+            " created_at, position) VALUES ('t-1', 'discord:1', 'discord', 'ch-1', 'fast',"
+            " 'done', '2026-12-28T00:00:00+00:00', 1)"
+        )
+        await conn.execute(
+            "INSERT INTO conversations (platform, channel_id, principal, isolation_key)"
+            " VALUES ('discord', 'ch-1', 'discord:1', 'iso-1')"
+        )
+        await conn.execute(
+            "INSERT INTO messages (conversation_id, role, content, created_at)"
+            " VALUES (1, 'user', '既存の会話', '2026-12-28T00:00:00+00:00')"
+        )
+        await conn.execute(
+            "INSERT INTO settings (scope, key, value, updated_by, updated_at)"
+            " VALUES ('instance', 'default_preset', 'fast', 'discord:1',"
+            " '2026-12-28T00:00:00+00:00')"
+        )
+
+    async with await Store.open(db_path, migrations=v4_migs) as store:
+        assert store.applied_migrations == [4]
+        ver = await store.fetchone("SELECT version FROM schema_meta")
+        assert ver is not None
+        assert ver[0] == 4
+
+        audit_row = await store.fetchone("SELECT event, hash FROM audit_events")
+        assert audit_row is not None
+        assert tuple(audit_row) == ("tool_call", "1" * 64)
+        ap_row = await store.fetchone("SELECT id, tool_name FROM approvals")
+        assert ap_row is not None
+        assert tuple(ap_row) == ("ap-1", "fetch.fetch")
+        task_row = await store.fetchone("SELECT id, status FROM tasks")
+        assert task_row is not None
+        assert tuple(task_row) == ("t-1", "done")
+        msg_row = await store.fetchone("SELECT content FROM messages")
+        assert msg_row is not None
+        assert msg_row["content"] == "既存の会話"
+        setting_row = await store.fetchone(
+            "SELECT value FROM settings WHERE key = 'default_preset'"
+        )
+        assert setting_row is not None
+        assert setting_row["value"] == "fast"
+
+        tables = {
+            r["name"]
+            for r in await store.fetchall("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert {"hub_sessions", "hub_events"} <= tables
+        assert "hub_devices" not in tables

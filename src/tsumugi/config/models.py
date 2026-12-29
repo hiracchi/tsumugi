@@ -218,6 +218,7 @@ class HubDeviceAPIConfig(_Base):
 
 class HubConfig(_Base):
     enabled: bool = False
+    max_sessions: int = Field(default=2, ge=1, le=8)
     bridge: HubBridgeConfig | None = None
     workspaces: list[str] = Field(default_factory=list)
     device_api: HubDeviceAPIConfig = Field(default_factory=HubDeviceAPIConfig)

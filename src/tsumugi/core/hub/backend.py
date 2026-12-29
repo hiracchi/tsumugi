@@ -43,6 +43,14 @@ class PromptNotOpenError(BackendError):
     """対象のプロンプトが開いていない、または種類が異なるとき。"""
 
 
+class BackendOfflineError(BackendError):
+    """外部やブリッジに接続できず、要求は届いていないとき。"""
+
+
+class OutcomeUnknownError(BackendError):
+    """要求が届いたか分からないとき。呼び出し側は自動で再送しない。"""
+
+
 @dataclass(frozen=True)
 class Capabilities:
     approval: ApprovalMode
@@ -86,7 +94,12 @@ class AgentBackend(Protocol):
       `approval` が `"deny_only"` のバックエンドには `allow=True` を渡さない。
     - `request_id` は再送による二重実行を防ぐための ID で、外部側に仕組みがなければ、
       結果が不明なときに呼び出し側は自動で再送しない。
+    - 外部やブリッジに接続できず要求が届いていないときは `BackendOfflineError`、要求が届いたか
+      分からないときは `OutcomeUnknownError` を送出する(`OutcomeUnknownError` では呼び出し側は
+      自動で再送しない)。
     - `events` の `after` は、その cursor より後の出来事を順に返す(`None` なら先頭から返す)。
+      `events()` は、その時点でたまっている出来事を返して終わる(待ち続けない)。繰り返し呼ぶのは
+      `SessionManager` の役目。
     """
 
     name: str
