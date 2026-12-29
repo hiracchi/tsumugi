@@ -27,7 +27,9 @@ PATH_ARGS = {
 }
 
 
-@pytest.mark.parametrize("name", [n for n, v in TABLE.items() if isinstance(v, str)])
+@pytest.mark.parametrize(
+    "name", [n for n, v in TABLE.items() if isinstance(v, str) and not n.startswith("hub.")]
+)
 def test_every_fixed_entry(tmp_path: Path, name: str) -> None:
     args = PATH_ARGS.get(name, {"path": "a"}) if name.startswith("filesystem.") else {}
     assert level(call(name, **args), tmp_path) == Level[TABLE[name]]

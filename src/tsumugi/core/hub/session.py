@@ -72,6 +72,9 @@ class HubUpdate:
     state: WorkState
     message: str | None = None
     prompt: PendingPrompt | None = None
+    # 取り込んだ時点の、直近の指示の ID と指示した人(本文ログの紐付け用)
+    instruction_id: str | None = None
+    requester: str | None = None
 
 
 @dataclass
@@ -194,6 +197,8 @@ class SessionManager:
         instruction: str,
         request_id: str,
         backend: str | None = None,
+        requester: str | None = None,
+        instruction_id: str | None = None,
     ) -> SessionInfo:
         if workspace_key not in self._workspaces:
             raise UnknownWorkspaceError(f"許可されていない作業場所です: {workspace_key}")
@@ -213,6 +218,8 @@ class SessionManager:
                     workspace_key=workspace_key,
                     max_sessions=self._max_sessions,
                     now=self._now(),
+                    requester=requester,
+                    instruction_id=instruction_id,
                 )
             except asyncio.CancelledError:
                 await uncancellable(self._repo.delete_session(session_id))
@@ -250,7 +257,15 @@ class SessionManager:
             self._mark_online(session_id)
             return self._to_info(row)
 
-    async def send(self, session_id: str, text: str, *, request_id: str) -> SessionInfo:
+    async def send(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        request_id: str,
+        requester: str | None = None,
+        instruction_id: str | None = None,
+    ) -> SessionInfo:
         async with self._lock_for(session_id):
             row = await self._require_session(session_id)
             if not row.is_open:
@@ -266,6 +281,9 @@ class SessionManager:
                 async with asyncio.timeout(self._call_timeout_sec):
                     await backend_obj.send(ref, text, request_id=request_id)
             except OutcomeUnknownError, asyncio.CancelledError:
+                await uncancellable(
+                    self._repo.set_instruction(session_id, requester, instruction_id)
+                )
                 await uncancellable(self._repo.update_state(session_id, "unknown", self._now()))
                 raise
             except BackendOfflineError:
@@ -275,9 +293,13 @@ class SessionManager:
                 raise
             except Exception as e:
                 self._log_error("send", session_id, e)
+                await uncancellable(
+                    self._repo.set_instruction(session_id, requester, instruction_id)
+                )
                 await uncancellable(self._repo.update_state(session_id, "unknown", self._now()))
                 raise OutcomeUnknownError(f"指示の送信結果が不明です({type(e).__name__})") from e
 
+            await uncancellable(self._repo.set_instruction(session_id, requester, instruction_id))
             updated = await uncancellable(self._repo.mark_running(session_id, self._now()))
             self._mark_online(session_id)
             return self._to_info(updated)
@@ -323,7 +345,15 @@ class SessionManager:
             updated = await self._stop_locked(row)
             return self._to_info(updated)
 
-    async def resume(self, session_id: str, *, request_id: str) -> SessionInfo:
+    async def resume(
+        self,
+        session_id: str,
+        *,
+        request_id: str,
+        expected_external_id: str | None = None,
+        requester: str | None = None,
+        instruction_id: str | None = None,
+    ) -> SessionInfo:
         async with self._lock_for(session_id):
             row = await self._require_session(session_id)
             if not row.is_open:
@@ -332,6 +362,8 @@ class SessionManager:
                 raise InvalidStateError(
                     f"stopped または failed のセッションだけ再開できます: state={row.state}"
                 )
+            if expected_external_id is not None and row.external_id != expected_external_id:
+                raise InvalidStateError("承認した時点から、外部のセッションが変わっています")
             backend_obj, caps = await self._require_capabilities(row)
             if not caps.resume:
                 raise UnsupportedOperationError("このバックエンドは resume に対応していません")
@@ -354,6 +386,7 @@ class SessionManager:
                     f"セッション再開の結果が不明です({type(e).__name__})"
                 ) from e
 
+            await uncancellable(self._repo.set_instruction(session_id, requester, instruction_id))
             updated = await uncancellable(
                 self._repo.mark_resumed(session_id, new_ref.external_id, self._now())
             )
@@ -406,6 +439,8 @@ class SessionManager:
                         state=updated.state,
                         message=ev.message,
                         prompt=ev.prompt,
+                        instruction_id=updated.instruction_id,
+                        requester=updated.requester,
                     )
                 )
             return updated
@@ -437,6 +472,8 @@ class SessionManager:
                         state=updated.state,
                         message=None,
                         prompt=prompt,
+                        instruction_id=updated.instruction_id,
+                        requester=updated.requester,
                     )
                 )
             return updated
@@ -460,6 +497,8 @@ class SessionManager:
                         state=updated.state,
                         message=st.message,
                         prompt=st.prompt,
+                        instruction_id=updated.instruction_id,
+                        requester=updated.requester,
                     )
                 )
             elif kind == "state_only":
@@ -469,6 +508,8 @@ class SessionManager:
                         state=updated.state,
                         message=None,
                         prompt=st.prompt,
+                        instruction_id=updated.instruction_id,
+                        requester=updated.requester,
                     )
                 )
             return updated

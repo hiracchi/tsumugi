@@ -42,3 +42,15 @@ tools:
   ssh.exec:                    { resolver: ssh_command }   # 許可リスト内の読み取り系は L1、ほかは L3、ブラックリストは L4
   sftp.download:               L1
   sftp.upload:                 L3
+  # Agent Hub の操作(docs/AGENT_HUB.md 5.2 節)。LLM には提供しない。admin だけが使える。
+  # 下限はコード側(core/levels.py)にもある
+  hub.start_session:  L3
+  hub.resume_session: L3
+  hub.relay_approval: L3
+  hub.send:           L1
+  hub.answer:         L1
+  hub.interrupt:      L1
+  hub.stop:           L1
+  hub.close:          L1
+  hub.deny_approval:  L1
+  hub.read:           L0

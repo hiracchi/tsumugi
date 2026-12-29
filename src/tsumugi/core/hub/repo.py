@@ -62,6 +62,8 @@ class SessionRow:
     cursor: str | None
     created_at: str
     updated_at: str
+    requester: str | None
+    instruction_id: str | None
 
 
 def resolve_work_state(
@@ -95,6 +97,8 @@ def _row_to_session(row: aiosqlite.Row) -> SessionRow:
         cursor=None if row["cursor"] is None else str(row["cursor"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        requester=None if row["requester"] is None else str(row["requester"]),
+        instruction_id=None if row["instruction_id"] is None else str(row["instruction_id"]),
     )
 
 
@@ -161,6 +165,8 @@ class HubRepo:
         workspace_key: str,
         max_sessions: int,
         now: str,
+        requester: str | None = None,
+        instruction_id: str | None = None,
     ) -> SessionRow:
         """上限とスレッドの重複を検査し、`starting` の行を 1 つのトランザクションで作成する。"""
         async with self._store.transaction() as conn:
@@ -181,9 +187,20 @@ class HubRepo:
                     )
             await conn.execute(
                 "INSERT INTO hub_sessions (id, platform, thread_id, backend, external_id,"
-                " workspace_key, state, is_open, stop_requested, cursor, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, NULL, ?, 'starting', 1, 0, NULL, ?, ?)",
-                (session_id, platform, thread_id, backend, workspace_key, now, now),
+                " workspace_key, state, is_open, stop_requested, cursor, created_at, updated_at,"
+                " requester, instruction_id)"
+                " VALUES (?, ?, ?, ?, NULL, ?, 'starting', 1, 0, NULL, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    platform,
+                    thread_id,
+                    backend,
+                    workspace_key,
+                    now,
+                    now,
+                    requester,
+                    instruction_id,
+                ),
             )
             await _insert_state_event(
                 conn,
@@ -223,6 +240,18 @@ class HubRepo:
                 now=now,
             )
             return await _fetch_session(conn, session_id)
+
+    async def set_instruction(
+        self, session_id: str, requester: str | None, instruction_id: str | None
+    ) -> None:
+        """直近の指示の ID と指示した人を記録する。渡されなければ変えない。"""
+        if instruction_id is None:
+            return
+        async with self._store.transaction() as conn:
+            await conn.execute(
+                "UPDATE hub_sessions SET requester = ?, instruction_id = ? WHERE id = ?",
+                (requester, instruction_id, session_id),
+            )
 
     async def mark_running(self, session_id: str, now: str) -> SessionRow:
         async with self._store.transaction() as conn:

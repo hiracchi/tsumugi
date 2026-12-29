@@ -362,9 +362,11 @@ class AgentBackend(Protocol):
 | `hub.start_session`、`hub.resume_session` | **L3** | ホストで長時間動く実行役を作る。`personal` は自己承認できるので、毎回、本人の 1 回の確認になる |
 | `hub.send`、`hub.answer` | L1 | 開始を承認したセッションの中。毎回の承認は実用にならない |
 | `hub.read`(状態、ログ) | L0 | 読み取り |
-| `hub.interrupt`、`hub.stop` | L1 | 止める側の操作は妨げない |
+| `hub.interrupt`、`hub.stop`、`hub.close` | L1 | 止める側の操作は妨げない |
 | `hub.relay_approval` | **L3** | 中身のリスクを判定できないので、高い方に倒す。`deny_only` のバックエンドでは使わない |
 | 承認要求の拒否(`deny_only`) | L1 | 止める側の操作。`hub.interrupt` と同じ扱い |
+
+入口(Discord など)は `SessionManager` を直接使わず、`HubService`(`core/hub/service.py`)を通す。認可、承認、監査、本文ログはこの層で行う。LLM のツール呼び出しでは `hub.*` を常に L4 にする。開始の結果が不明なときは枠を残すので、Orca の画面を確かめてから `close` する。
 
 Hub の操作は、レベルに加えて **admin だけ**に限る。セッションの開始と再開の承認は、端末から頼んだ場合も Discord のボタンで行う(端末で答えられるのは、外部の承認要求の中継 `hub.relay_approval` だけ)。ローカルの `AgentLoop` の承認(L2/L3)は、今のまま Discord だけ。開始の承認画面には、バックエンド、エージェント、作業場所、指示の全文、「以後の操作は tsumugi の承認の対象外」という注意を表示する。作業場所は、設定に列挙したキーから選ぶ(任意のパスは指定できない)。
 
@@ -413,7 +415,7 @@ hub:                       # この節がなければ無効(既定)
 - `instance.profile` が `personal` 以外で `hub` の節があれば、**起動を拒否する**(`enabled: false` でも)。DESIGN 3.4 節の検証に足す。
 - 無効のときは、端末 API を待ち受けず、ブリッジに接続せず、`/tg agent` を登録しない。
 - テストで、`lab` と `research` の拒否を固定する。
-- 監査の出来事(案): `hub_session_started`、`hub_instruction`、`hub_answer`、`hub_session_stopped`、`hub_device_added`、`hub_device_revoked`、`hub_access_denied`。
+- 監査の出来事: `hub_session_started`(開始、再開)、`hub_instruction`、`hub_session_stopped`(停止、close)、`hub_access_denied`。後の段階の案: `hub_answer`、`hub_device_added`、`hub_device_revoked`。指示の本文は監査に平文で残さない(HMAC)。指示(`prompt`)と返事(`reply`)の全文は本文ログに残し、`task_id` は指示の ID。秘密の扱いと保存期間は本文ログの既存の規則のとおり。
 
 ### 5.6 Linux を前提にする部分と、Mac 対応
 

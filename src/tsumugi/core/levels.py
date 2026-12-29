@@ -199,7 +199,20 @@ _MIN_LEVELS = {
     "memory.delete_entities": Level.L2,
     "memory.delete_observations": Level.L2,
     "memory.delete_relations": Level.L2,
+    # Agent Hub の操作(docs/AGENT_HUB.md 5.2 節)
+    "hub.start_session": Level.L3,
+    "hub.resume_session": Level.L3,
+    "hub.relay_approval": Level.L3,
+    "hub.send": Level.L1,
+    "hub.answer": Level.L1,
+    "hub.interrupt": Level.L1,
+    "hub.stop": Level.L1,
+    "hub.close": Level.L1,
+    "hub.deny_approval": Level.L1,
 }
+
+# Agent Hub の操作の名前空間。LLM のツール呼び出し(`resolve`、`may_allow`)からは使えない
+_HUB_SERVER = "hub"
 
 # filesystem のツールごとの (パスの引数, そのほかに許す引数)。ここにないツールは L4
 _FS_ARGS: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
@@ -266,7 +279,7 @@ class ToolLevels:
             for name, e in self._entries.items()
             # ssh_command は M3 まで常に L4
             if e.level != Level.L4 and e.resolver != "ssh_command"
-        }
+        } - {_HUB_SERVER}
 
     def _lookup(self, call: ToolCall) -> _Entry | None:
         server, _, tool = call.name.partition(".")
@@ -278,9 +291,16 @@ class ToolLevels:
         """引数しだいで L4 以外になりうるツールか(LLM に見せる一覧の判定に使う)。"""
         server = name.partition(".")[0]
         entry = self._lookup(ToolCall(server, name, {}))
+        if server == _HUB_SERVER:
+            return False
         if entry is None or entry.level == Level.L4 or entry.resolver == "ssh_command":
             return False
         return server != "filesystem" or name in _FS_ARGS
+
+    def hub_level(self, operation: str) -> Level:
+        """Agent Hub の操作のレベル。表にないものは L4。`HubService` だけが使う。"""
+        entry = self._lookup(ToolCall(_HUB_SERVER, operation, {}))
+        return Level.L4 if entry is None or entry.level is None else entry.level
 
     def table_tools(self, server: str) -> set[str]:
         """レベル表に名前を挙げている、`server` のツール。"""
@@ -314,6 +334,8 @@ class ToolLevels:
             return _deny(f"判定に失敗: {type(e).__name__}")
 
     def _resolve(self, call: ToolCall, workspace: Path) -> LevelDecision:
+        if call.server == _HUB_SERVER:
+            return _deny("hub の操作はツールとして呼べない")
         entry = self._lookup(call)
         if entry is None:
             return _deny("レベル表にないツール")
