@@ -25,6 +25,20 @@ from tsumugi.backends import wire
 from tsumugi.config.loader import ConfigError
 
 
+class OrcaConfig(BaseModel):
+    """Orca で Claude Code を動かすときの固定値。権限モードや追加の引数は、指定できない。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    cli: Path  # orca の実行ファイル
+    claude: Path  # claude の実行ファイル
+    model: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+    # 端末のタブを置く Orca の作業場所
+    worktree: Annotated[str, StringConstraints(pattern=r"^(path:/[^\n]+|id:[A-Za-z0-9:/._-]+)$")]
+    # エージェントに読み書きさせない場所(トークンの環境ファイルなど)
+    protected_paths: list[Path] = Field(default_factory=list)
+
+
 class BridgeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -36,6 +50,7 @@ class BridgeConfig(BaseModel):
     token_env: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
     workspaces: dict[wire.WorkspaceKey, Path] = Field(min_length=1)
     max_sessions: int = Field(default=2, ge=1, le=8)
+    orca: OrcaConfig | None = None
 
     @model_validator(mode="after")
     def _check_paths(self) -> Self:
@@ -49,8 +64,14 @@ class BridgeConfig(BaseModel):
         if self.state_dir.resolve().is_relative_to(self.socket.parent.resolve()):
             raise ValueError("state_dir は、ソケットのディレクトリの外にしてください")
         # 作業場所の中のエージェントが、ブリッジの台帳やソケットを書き換えられないようにする
+        guarded = [self.state_dir, self.socket.parent]
+        if self.orca is not None:
+            for path in (self.orca.cli, self.orca.claude, *self.orca.protected_paths):
+                if not path.is_absolute():
+                    raise ValueError("orca のパスは絶対パスで指定してください")
+            guarded += self.orca.protected_paths
         for key, path in self.workspaces.items():
-            _require_separate(path, (self.state_dir, self.socket.parent), f"workspaces.{key}")
+            _require_separate(path, tuple(guarded), f"workspaces.{key}")
         return self
 
 

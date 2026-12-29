@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from tsumugi.adapters.base import Adapter, AdapterStartError
@@ -16,6 +17,7 @@ from tsumugi.app import DB_NAME, App, protect_process_memory, run_app
 from tsumugi.backends.bridge_client import BridgeBackend
 from tsumugi.backends.bridge_config import BridgeConfig, load_bridge_config
 from tsumugi.backends.bridge_server import run_bridge
+from tsumugi.backends.orca_backend import OrcaBackend, OrcaSettings
 from tsumugi.backends.wire import BACKEND_NAME
 from tsumugi.config.loader import ConfigError, DataDirLock, LoadedConfig, load_config
 from tsumugi.core.audit import AuditLog
@@ -90,13 +92,33 @@ def create_hub_backends(loaded: LoadedConfig) -> dict[str, AgentBackend] | None:
 
 
 def create_bridge_backend(config: BridgeConfig) -> AgentBackend | None:
-    """ブリッジが外部を動かす接続先。Orca の実装はまだない(次の段階)。"""
-    return None
+    """ブリッジが外部を動かす接続先。設定に `orca` がなければ、接続先はない。"""
+    orca = config.orca
+    if orca is None:
+        return None
+    return OrcaBackend(
+        OrcaSettings(
+            cli=orca.cli,
+            claude=orca.claude,
+            model=orca.model,
+            worktree=orca.worktree,
+            workspaces=dict(config.workspaces),
+            state_dir=config.state_dir,
+            protected_paths=(*orca.protected_paths, config.socket.parent),
+        )
+    )
 
 
 def _hub_bridge(path: Path) -> int:
     protect_process_memory()
     loaded = load_bridge_config(path, os.environ)
+    # 設定ファイル自体も、エージェントに読み書きさせない
+    config = loaded.config
+    if config.orca is not None:
+        orca = config.orca.model_copy(
+            update={"protected_paths": [*config.orca.protected_paths, path.resolve()]}
+        )
+        loaded = replace(loaded, config=config.model_copy(update={"orca": orca}))
     backend = create_bridge_backend(loaded.config)
     if backend is None:
         print("エラー: まだ接続先がないため、hub-bridge は起動できません", file=sys.stderr)

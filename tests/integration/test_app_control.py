@@ -62,7 +62,8 @@ async def test_cancel_while_waiting_for_approval(harness: Harness) -> None:
     await harness.send(BOB, "直して")
     pending = await harness.adapter.next_request()
     await harness.send(DAVE, "別の依頼")  # 承認待ちはスロットを手放すので、先に進む
-    await wait_until(lambda: "次" in harness.answers())
+    # 返事を出した直後は、まだ dave のタスクが一覧の先頭に残っていることがある
+    await wait_until(lambda: "次" in harness.answers() and len(harness.core.queue.list_jobs()) == 1)
     waiting = task_id(harness)
     assert harness.core.queue.list_jobs()[0].status == "awaiting_approval"
     assert "取り消しました" in await harness.command(BOB, "cancel", task_id=waiting)

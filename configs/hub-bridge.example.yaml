@@ -14,3 +14,13 @@ token_env: PERSONAL_HUB_BRIDGE_TOKEN
 workspaces:
   tsumugi: /srv/tsumugi-workspaces/tsumugi
 max_sessions: 2
+# Orca で Claude Code を動かすときの固定値。権限モードや追加の引数は指定できない
+orca:
+  cli: /usr/local/bin/orca
+  claude: /usr/local/bin/claude
+  model: haiku
+  # 端末のタブを置く Orca の作業場所
+  worktree: "path:/srv/tsumugi-workspaces/tsumugi"
+  # エージェントに読み書きさせない場所(このブリッジのトークンを書いた環境ファイルなど)
+  protected_paths:
+    - /etc/tsumugi/hub-bridge.env
