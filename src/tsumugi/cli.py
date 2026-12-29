@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sqlite3
 import sys
 from collections.abc import Sequence
@@ -12,8 +13,13 @@ from pathlib import Path
 
 from tsumugi.adapters.base import Adapter, AdapterStartError
 from tsumugi.app import DB_NAME, App, protect_process_memory, run_app
+from tsumugi.backends.bridge_client import BridgeBackend
+from tsumugi.backends.bridge_config import BridgeConfig, load_bridge_config
+from tsumugi.backends.bridge_server import run_bridge
+from tsumugi.backends.wire import BACKEND_NAME
 from tsumugi.config.loader import ConfigError, DataDirLock, LoadedConfig, load_config
 from tsumugi.core.audit import AuditLog
+from tsumugi.core.hub import AgentBackend
 from tsumugi.core.policy import check_mcp_config, load_tool_levels
 from tsumugi.core.store.db import Store
 
@@ -74,8 +80,32 @@ def create_adapters(loaded: LoadedConfig) -> list[Adapter]:
     return adapters
 
 
+def create_hub_backends(loaded: LoadedConfig) -> dict[str, AgentBackend] | None:
+    """`hub` が有効なら、ホストのブリッジにつなぐ接続先を作る。ここでは接続しない。"""
+    hub = loaded.config.hub
+    if hub is None or not hub.enabled or hub.bridge is None:
+        return None
+    token = loaded.env[hub.bridge.token_env]
+    return {BACKEND_NAME: BridgeBackend(hub.bridge.socket, token)}
+
+
+def create_bridge_backend(config: BridgeConfig) -> AgentBackend | None:
+    """ブリッジが外部を動かす接続先。Orca の実装はまだない(次の段階)。"""
+    return None
+
+
+def _hub_bridge(path: Path) -> int:
+    protect_process_memory()
+    loaded = load_bridge_config(path, os.environ)
+    backend = create_bridge_backend(loaded.config)
+    if backend is None:
+        print("エラー: まだ接続先がないため、hub-bridge は起動できません", file=sys.stderr)
+        return 1
+    return asyncio.run(run_bridge(loaded, backend))
+
+
 async def _serve(loaded: LoadedConfig, adapters: list[Adapter]) -> int:
-    app = await App.build(loaded, adapters)
+    app = await App.build(loaded, adapters, hub_backends=create_hub_backends(loaded))
     for adapter in adapters:
         adapter.on_fatal = app.request_restart
     return await run_app(app)
@@ -88,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("run", "インスタンスを起動する"),
         ("check-config", "設定を検証する"),
         ("migrate", "DB のマイグレーションを適用する"),
+        ("hub-bridge", "ホストで Agent Hub の橋渡しを動かす(bot とは別の設定)"),
     ):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--config", required=True, type=Path, help="設定ファイルのパス")
@@ -100,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "run":
+    if args.command in ("run", "hub-bridge"):
         handler = logging.StreamHandler(sys.stderr)
         handler.addFilter(
             lambda record: (
@@ -119,6 +150,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         logging.getLogger("tsumugi").setLevel(logging.INFO)
     try:
+        # ブリッジは bot の設定を読まない
+        if args.command == "hub-bridge":
+            return _hub_bridge(args.config)
         loaded = _load(args)
         if args.command == "check-config":
             print("設定は有効です")

@@ -1,0 +1,16 @@
+# tsumugi hub-bridge(ホストで動かす橋渡し)の設定の例。bot の設定とは別のファイル。
+# 実際の設定はリポジトリの外(例: /etc/tsumugi/hub-bridge.yaml)に置き、所有者だけが書ける権限にする。
+# トークンはここに書かず、token_env の環境変数で渡す(32 バイト以上の乱数。bot の .env と同じ値)。
+# 準備の手順は docs/AGENT_HUB.md 5.7 節。
+version: 1
+# コンテナにはこのディレクトリだけをマウントする(所有者はブリッジの利用者、グループは socket_gid、0750)
+socket: /run/tsumugi-hub/bridge.sock
+# コンテナのプロセスのグループ
+socket_gid: 10001
+# 台帳とログ。ソケットのディレクトリの外に置く(所有者だけ。0700)
+state_dir: /var/lib/tsumugi-hub
+token_env: PERSONAL_HUB_BRIDGE_TOKEN
+# 作業場所のキーと実パス。キーは bot の hub.workspaces と同じ名前にする
+workspaces:
+  tsumugi: /srv/tsumugi-workspaces/tsumugi
+max_sessions: 2

@@ -271,7 +271,7 @@ def test_warning_when_hub_enabled(tmp_path: Path) -> None:
     hub_warns = [w for w in warns if "Hub" in w]
     assert len(hub_warns) == 1
     assert "まだ実装されていない" in hub_warns[0]
-    assert "何も起動" in hub_warns[0]
+    assert "開始できません" in hub_warns[0]
 
     loaded = load_config(write(tmp_path, data), ENV_WITH_HUB)
     assert sum("Hub" in w for w in loaded.warnings) == 1

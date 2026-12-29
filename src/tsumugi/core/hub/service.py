@@ -23,6 +23,7 @@ from tsumugi.core.audit import AuditLog, split_tool_args
 from tsumugi.core.auth import Authorizer
 from tsumugi.core.bodylog import BodyLog, Kind
 from tsumugi.core.hub.backend import AgentBackend, BackendError, OutcomeUnknownError
+from tsumugi.core.hub.input_check import unsafe_input_reason
 from tsumugi.core.hub.repo import (
     HubError,
     HubRepo,
@@ -664,6 +665,8 @@ def _require_text(text: str) -> None:
         raise InvalidRequestError("指示が空です")
     if len(text) > MAX_INSTRUCTION_CHARS:
         raise InvalidRequestError(f"指示は {MAX_INSTRUCTION_CHARS} 文字までです")
+    if (reason := unsafe_input_reason(text)) is not None:
+        raise InvalidRequestError(reason)
 
 
 def _event_of(operation: str) -> str:

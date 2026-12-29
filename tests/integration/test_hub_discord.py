@@ -616,12 +616,6 @@ async def test_without_hub_nothing_changes(make: Factory, case: str) -> None:
     assert backend.calls == []
 
 
-def test_production_assembly_passes_no_backend() -> None:
-    """本物の接続先ができるまで、`tsumugi run` は Hub を組み込まない。"""
-    source = Path(__file__).resolve().parents[2] / "src" / "tsumugi" / "cli.py"
-    assert "hub_backends" not in source.read_text(encoding="utf-8")
-
-
 def test_entry_never_touches_backends_or_the_manager() -> None:
     source = Path(__file__).resolve().parents[2] / "src" / "tsumugi" / "core" / "hub_entry.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))

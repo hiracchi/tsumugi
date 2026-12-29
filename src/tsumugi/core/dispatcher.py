@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 
 from tsumugi.adapters.base import Adapter, HubAdapter
@@ -56,6 +56,13 @@ class Dispatcher:
         self._retain_days = retain_days
         self._hub: HubEntry | None = None
         self._hub_adapters: Mapping[str, HubAdapter] = {}
+        self._disabled_hub_thread: Callable[[str, str], Awaitable[bool]] | None = None
+
+    def block_disabled_hub_threads(
+        self, is_hub_thread: Callable[[str, str], Awaitable[bool]]
+    ) -> None:
+        """Hub を組み込まないときも、以前の Hub のスレッドの投稿は LLM に渡さない。"""
+        self._disabled_hub_thread = is_hub_thread
 
     def attach_hub(self, hub: HubEntry, adapters: Mapping[str, HubAdapter]) -> None:
         """Agent Hub を組み込む。呼ばなければ、受信の扱いは変わらない。"""
@@ -103,6 +110,17 @@ class Dispatcher:
                 and hub_adapter is not None
                 and await hub.thread_message(hub_adapter, msg)
             ):
+                return
+            if (
+                self._disabled_hub_thread is not None
+                and msg.thread_id is not None
+                and await self._disabled_hub_thread(msg.platform, msg.thread_id)
+            ):
+                await self._reply(
+                    adapter,
+                    msg,
+                    "このスレッドは Agent Hub のものですが、Hub は無効です。投稿は送っていません。",
+                )
                 return
             await self._submit(adapter, msg)
         else:
