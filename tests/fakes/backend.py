@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,6 +27,22 @@ DEFAULT_CAPABILITIES = Capabilities(
     resume=True,
     log=True,
     event_stream=True,
+)
+
+_VALID_OPS = frozenset(
+    {
+        "capabilities",
+        "start",
+        "send",
+        "answer",
+        "decide",
+        "interrupt",
+        "stop",
+        "resume",
+        "status",
+        "events",
+        "read_log",
+    }
 )
 
 
@@ -74,9 +91,13 @@ class FakeBackend:
         self._start_requests: dict[str, SessionRef] = {}
         self._send_requests: set[str] = set()
         self._resume_requests: dict[str, SessionRef] = {}
+        self._failures: dict[str, deque[BaseException]] = {}
 
     def _record(self, op: str, **args: Any) -> None:
         self.calls.append(BackendCall(op, args))
+        queue = self._failures.get(op)
+        if queue:
+            raise queue.popleft()
 
     def _alloc_cursor(self) -> str:
         self._next_cursor_num += 1
@@ -129,6 +150,19 @@ class FakeBackend:
         """テスト用: セッションのログ末尾に文字列を追加する。"""
         session = self._get_session(ref)
         session.log += text
+
+    def fail_next(self, op: str, exc: BaseException) -> None:
+        """テスト用: 指定した操作の次の呼び出しで例外を送出させる。"""
+        if op not in _VALID_OPS:
+            raise ValueError(f"未知の操作名です: {op!r}")
+        self._failures.setdefault(op, deque()).append(exc)
+
+    def forget(self, ref: SessionRef) -> None:
+        """テスト用: セッションを外部から消す。"""
+        self._get_session(ref)
+        del self._sessions[ref.external_id]
+        self._start_requests = {k: v for k, v in self._start_requests.items() if v != ref}
+        self._resume_requests = {k: v for k, v in self._resume_requests.items() if v != ref}
 
     async def capabilities(self) -> Capabilities:
         self._record("capabilities")

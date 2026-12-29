@@ -280,3 +280,23 @@ def test_warning_when_hub_enabled(tmp_path: Path) -> None:
     data["hub"]["enabled"] = False
     assert not any("Hub" in w for w in collect_warnings(TsumugiConfig.model_validate(data)))
     assert not any("Hub" in w for w in collect_warnings(TsumugiConfig.model_validate(minimal())))
+
+
+def test_max_sessions_default_and_bounds() -> None:
+    data = minimal()
+    data["hub"] = valid_hub()
+    cfg = TsumugiConfig.model_validate(data)
+    assert cfg.hub is not None
+    assert cfg.hub.max_sessions == 2
+
+    for valid_n in (1, 8):
+        d = minimal()
+        d["hub"] = {**valid_hub(), "max_sessions": valid_n}
+        parsed = TsumugiConfig.model_validate(d)
+        assert parsed.hub is not None
+        assert parsed.hub.max_sessions == valid_n
+
+    for invalid_n in (0, -1, 9):
+        d = minimal()
+        d["hub"] = {**valid_hub(), "max_sessions": invalid_n}
+        assert "max_sessions" in validate_errors(d)
