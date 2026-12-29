@@ -24,7 +24,6 @@ from tsumugi.core.hub import (
     SessionClosedError,
     SessionInfo,
     SessionLimitError,
-    SessionManager,
     SessionNotFoundError,
     SessionOfflineError,
     SessionRef,
@@ -36,6 +35,7 @@ from tsumugi.core.hub import (
     resolve_work_state,
 )
 from tsumugi.core.hub.repo import SessionRow
+from tsumugi.core.hub.session import SessionManager
 from tsumugi.core.store import Store
 
 

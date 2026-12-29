@@ -40,6 +40,10 @@ EVENTS: frozenset[str] = frozenset(
         "llm_preset_used",
         "cloud_llm_approved",
         "bodylog_viewed",
+        "hub_session_started",
+        "hub_instruction",
+        "hub_session_stopped",
+        "hub_access_denied",
     }
 )
 
@@ -89,6 +93,8 @@ _PLAIN_ARGS: dict[str, frozenset[str]] = {
     "wikipedia": frozenset({"query", "title"}),
     "ssh": frozenset({"command", "host"}),
     "sftp": frozenset({"host", "path", "remote_path", "local_path"}),
+    # 指示の本文(instruction)は平文にしない
+    "hub": frozenset({"backend", "agent", "workspace", "session_id", "external_id", "thread_id"}),
 }
 MAX_PLAIN_CHARS = 4096
 
