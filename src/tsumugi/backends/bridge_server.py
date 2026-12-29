@@ -207,6 +207,11 @@ class BridgeServer:
         except BaseException:
             await self.close()
             raise
+        # 接続先が起動の準備(版の確認など)を持っていれば行う
+        check = getattr(self._backend, "check_version", None)
+        if check is not None:
+            await check()
+        await self._adopt()
         logger.info("hub-bridge を開始しました(作業場所 %d 件)", len(cfg.workspaces))
 
     async def close(self) -> None:
@@ -398,7 +403,22 @@ class BridgeServer:
         if event.state in ("stopped", "failed"):
             self.state.set_active(external_id, False)
 
+    async def _adopt(self) -> None:
+        """接続先が覚えていて台帳にないセッションを載せる(開始の途中で落ちた場合など)。"""
+        started = getattr(self._backend, "started_sessions", None)
+        if started is None:
+            return
+        try:
+            for external_id, workspace_key in await self._bounded(started()):
+                if self.state.session(external_id) is None:
+                    self.state.add_session(external_id, workspace_key)
+                    logger.info("台帳にないセッションを載せました")
+        except Exception as e:
+            logger.warning("接続先のセッションを読めません(%s)", type(e).__name__)
+
     async def _reserve_slot(self) -> None:
+        # 台帳にないセッション(開始の途中で落ちたものなど)も、上限に数える
+        await self._adopt()
         limit = self._config.max_sessions
         if len(self.state.active_sessions()) + self._starting < limit:
             self._starting += 1
