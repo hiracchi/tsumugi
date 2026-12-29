@@ -403,6 +403,15 @@ class SessionManager:
             closed = await uncancellable(self._repo.close_session(session_id, self._now()))
             return self._to_info(closed)
 
+    async def abandon(self, session_id: str) -> SessionInfo:
+        """外部を止めずに、Hub 側のセッションだけを閉じる(外部は動き続けうる)。"""
+        async with self._lock_for(session_id):
+            row = await self._require_session(session_id)
+            if not row.is_open:
+                return self._to_info(row)
+            closed = await uncancellable(self._repo.close_session(session_id, self._now()))
+            return self._to_info(closed)
+
     # ---- 出来事の取り込みとポーリング ----
 
     async def _read_events(

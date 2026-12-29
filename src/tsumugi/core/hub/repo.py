@@ -211,6 +211,22 @@ class HubRepo:
             )
             return await _fetch_session(conn, session_id)
 
+    async def add_thread(self, platform: str, thread_id: str, now: str) -> None:
+        async with self._store.transaction() as conn:
+            await conn.execute(
+                "INSERT OR IGNORE INTO hub_threads (platform, thread_id, created_at)"
+                " VALUES (?, ?, ?)",
+                (platform, thread_id, now),
+            )
+
+    async def is_hub_thread(self, platform: str, thread_id: str) -> bool:
+        row = await self._store.fetchone(
+            "SELECT 1 FROM hub_threads WHERE platform = ? AND thread_id = ?"
+            " UNION SELECT 1 FROM hub_sessions WHERE platform = ? AND thread_id = ?",
+            (platform, thread_id, platform, thread_id),
+        )
+        return row is not None
+
     async def delete_session(self, session_id: str) -> None:
         async with self._store.transaction() as conn:
             await conn.execute("DELETE FROM hub_sessions WHERE id = ?", (session_id,))

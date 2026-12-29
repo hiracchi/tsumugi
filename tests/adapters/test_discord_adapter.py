@@ -1034,3 +1034,88 @@ async def test_handler_can_stop_adapter(monkeypatch: pytest.MonkeyPatch) -> None
     async with asyncio.timeout(1):
         await adapter._command(interaction(), "queue", {})
     assert not adapter._tasks
+
+
+def _agent_group(adapter: DiscordAdapter) -> Any:
+    group = adapter.tree.get_command("tg", guild=discord.Object(id=1))
+    assert isinstance(group, discord.app_commands.Group)
+    return group.get_command("agent")
+
+
+async def test_agent_commands_are_added_only_when_enabled() -> None:
+    adapter = make_adapter()
+    before = adapter.tree.get_command("tg", guild=discord.Object(id=1))
+    assert isinstance(before, discord.app_commands.Group)
+    names = [c.name for c in before.commands]
+    assert _agent_group(adapter) is None
+
+    adapter.enable_agent_commands(["tsumugi", "docs"])
+    adapter.enable_agent_commands(["tsumugi", "docs"])  # 2 回目は何もしない
+    group = _agent_group(adapter)
+    assert isinstance(group, discord.app_commands.Group)
+    assert [c.name for c in group.commands] == ["start", "status", "stop", "resume", "close"]
+    assert [c.name for c in before.commands] == [*names, "agent"]
+    start = group.get_command("start")
+    assert isinstance(start, discord.app_commands.Command)
+    workspace = start.get_parameter("workspace")
+    assert workspace is not None
+    assert [c.value for c in workspace.choices] == ["tsumugi", "docs"]
+    # DM のコマンドには足さない
+    dm = adapter.tree.get_command("tg")
+    assert isinstance(dm, discord.app_commands.Group)
+    assert dm.get_command("agent") is None
+
+
+async def test_agent_commands_without_choices_when_too_many() -> None:
+    adapter = make_adapter()
+    adapter.enable_agent_commands([f"w{i}" for i in range(26)])
+    start = _agent_group(adapter).get_command("start")
+    workspace = start.get_parameter("workspace")
+    assert workspace is not None
+    assert workspace.choices == []
+
+
+async def test_agent_command_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = make_adapter()
+    adapter.enable_agent_commands(["tsumugi"])
+    command = AsyncMock()
+    monkeypatch.setattr(adapter, "_command", command)
+    group = _agent_group(adapter)
+    event = object()
+    await group.get_command("start").callback(event, "tsumugi", "指示")
+    assert command.await_args is not None
+    assert list(command.await_args.args) == [
+        event,
+        "agent",
+        {"action": "start", "workspace": "tsumugi"},
+        "指示",
+    ]
+    for action in ("status", "stop", "resume"):
+        await group.get_command(action).callback(event)
+        assert list(command.await_args.args) == [event, "agent", {"action": action}]
+    await group.get_command("close").callback(event, "abc", True)
+    assert list(command.await_args.args) == [
+        event,
+        "agent",
+        {"action": "close", "abandon": True, "session_id": "abc"},
+    ]
+
+
+async def test_create_thread_and_react(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = make_adapter()
+    channel = AsyncMock(spec=discord.TextChannel)
+    channel.create_thread.return_value = SimpleNamespace(id=77)
+    partial = SimpleNamespace(add_reaction=AsyncMock())
+    channel.get_partial_message = lambda ident: partial if ident == 8 else None
+    monkeypatch.setattr(adapter, "_channel", AsyncMock(return_value=channel))
+
+    assert await adapter.create_thread("2", "n" * 200) == "77"
+    assert channel.create_thread.await_args.kwargs["name"] == "n" * 100
+    await adapter.react("2", "8", "👀", thread_id="77")
+    partial.add_reaction.assert_awaited_once_with("👀")
+
+    monkeypatch.setattr(adapter, "_channel", AsyncMock(return_value=object()))
+    with pytest.raises(ValueError, match="スレッドを作れません"):
+        await adapter.create_thread("2", "n")
+    with pytest.raises(ValueError, match="リアクション"):
+        await adapter.react("2", "8", "👀")

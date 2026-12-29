@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from tsumugi.core.approval import ApprovalChannel
@@ -54,4 +54,22 @@ class Adapter(ApprovalChannel, Protocol):
 
     async def send_dm_file(self, principal: PrincipalId, filename: str, data: bytes) -> bool:
         """本人だけに見えるファイル(本文ログなど)を送る。失敗したら False。"""
+        ...
+
+
+class HubAdapter(Adapter, Protocol):
+    """Agent Hub を組み込むときにだけ必要な操作(docs/AGENT_HUB.md 3.1 節)。"""
+
+    def enable_agent_commands(self, workspaces: Sequence[str]) -> None:
+        """`/tg agent` を登録する。`start` より前に呼ぶ。呼ばなければ、コマンドは増えない。"""
+        ...
+
+    async def create_thread(self, channel_id: str, name: str) -> str:
+        """チャンネルにスレッドを作り、その ID を返す。"""
+        ...
+
+    async def react(
+        self, channel_id: str, message_id: str, emoji: str, *, thread_id: str | None = None
+    ) -> None:
+        """メッセージにリアクションを付ける。付けられなければ例外。"""
         ...

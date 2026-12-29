@@ -11,9 +11,9 @@ import logging
 import signal
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
-from tsumugi.adapters.base import Adapter
+from tsumugi.adapters.base import Adapter, HubAdapter
 from tsumugi.config.loader import LoadedConfig
 from tsumugi.core.agent import AgentLoop
 from tsumugi.core.approval import ApprovalService
@@ -24,6 +24,8 @@ from tsumugi.core.bodylog import BodyLog, run_purge_loop
 from tsumugi.core.commands import Commands
 from tsumugi.core.dispatcher import Dispatcher
 from tsumugi.core.gate import ToolGate
+from tsumugi.core.hub import AgentBackend, HubService
+from tsumugi.core.hub_entry import HubEntry
 from tsumugi.core.isolation import UserPaths
 from tsumugi.core.levels import ToolLevels
 from tsumugi.core.llm.base import LLMProvider
@@ -64,6 +66,7 @@ class App:
         self._auth: Authorizer
         self._retain: tuple[_Closer, ...] = ()
         self._purge: asyncio.Task[None] | None = None
+        self.hub: HubEntry | None = None
         self._closers: list[_Closer] = []  # 後に追加したものから閉じる
 
     def request_restart(self) -> None:
@@ -80,11 +83,15 @@ class App:
         connector: Connector = stdio_connector,
         levels: ToolLevels | None = None,
         fetch: FetchTool | None = None,
+        hub_backends: Mapping[str, AgentBackend] | None = None,
     ) -> App:
-        """部品を組み立てる。失敗したら、開いたものを閉じて例外を上げる。"""
+        """部品を組み立てる。失敗したら、開いたものを閉じて例外を上げる。
+
+        `hub_backends` を渡し、設定の `hub.enabled` が true のときだけ Agent Hub を組み込む。
+        """
         app = cls()
         try:
-            await app._build(loaded, adapters, providers, connector, levels, fetch)
+            await app._build(loaded, adapters, providers, connector, levels, fetch, hub_backends)
         except BaseException:
             await app.stop()
             raise
@@ -98,6 +105,7 @@ class App:
         connector: Connector,
         levels: ToolLevels | None,
         fetch: FetchTool | None,
+        hub_backends: Mapping[str, AgentBackend] | None,
     ) -> None:
         cfg = loaded.config
         data_dir = cfg.instance.data_dir
@@ -215,6 +223,44 @@ class App:
             notify_members=cfg.bodylog.notify_members,
             retain_days=cfg.bodylog.retain_days,
         )
+        if cfg.hub is not None and cfg.hub.enabled and hub_backends:
+            self._build_hub(loaded, hub_backends, levels, auth)
+
+    def _build_hub(
+        self,
+        loaded: LoadedConfig,
+        backends: Mapping[str, AgentBackend],
+        levels: ToolLevels,
+        auth: Authorizer,
+    ) -> None:
+        cfg = loaded.config
+        assert cfg.hub is not None
+        adapters = {p: cast(HubAdapter, a) for p, a in self._adapters.items()}
+        # 承認の待ち数を、ローカルのタスクと分ける
+        approvals = ApprovalService(
+            self.store,
+            self.audit,
+            auth,
+            allow_self_approval=cfg.approval.allow_self_approval,
+            timeout_sec=cfg.approval.timeout_sec,
+            max_awaiting=cfg.approval.max_awaiting,
+        )
+        service = HubService(
+            store=self.store,
+            backends=backends,
+            default_backend=next(iter(backends)),
+            workspaces=cfg.hub.workspaces,
+            levels=levels,
+            approvals=approvals,
+            audit=self.audit,
+            bodylog=self.bodylog,
+            authorizer=auth,
+            max_sessions=cfg.hub.max_sessions,
+        )
+        self.hub = HubEntry(service, adapters, reply_denied=cfg.auth.deny_response == "reply")
+        for adapter in adapters.values():
+            adapter.enable_agent_commands(cfg.hub.workspaces)
+        self.dispatcher.attach_hub(self.hub, adapters)
 
     def _allowed(self, msg: InboundMessage) -> bool:
         return self._auth.check_access(msg).allowed
@@ -237,6 +283,16 @@ class App:
             await self.queue.mark_notified(job.id)
         self._closers.append(self.queue.stop)
         self.queue.start(self._runner)
+        if self.hub is not None:
+            await self._start_hub(self.hub)
+
+    async def _start_hub(self, hub: HubEntry) -> None:
+        """Hub の起動に失敗しても、会話の機能は動かし続ける。"""
+        try:
+            self._closers.append(hub.stop)
+            await hub.start()
+        except Exception:
+            logger.exception("Agent Hub の起動に失敗しました")
 
     async def _notify_interrupted(self, job: Job) -> None:
         adapter = self._adapters.get(job.msg.platform)

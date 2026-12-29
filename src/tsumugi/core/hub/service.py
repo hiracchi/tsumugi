@@ -9,10 +9,11 @@ LLM のツール呼び出しからは使えない(`hub.*` はツールとして�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -21,9 +22,10 @@ from tsumugi.core.approval import ApprovalChannel, ApprovalService, canonical_ar
 from tsumugi.core.audit import AuditLog, split_tool_args
 from tsumugi.core.auth import Authorizer
 from tsumugi.core.bodylog import BodyLog, Kind
-from tsumugi.core.hub.backend import AgentBackend, OutcomeUnknownError
+from tsumugi.core.hub.backend import AgentBackend, BackendError, OutcomeUnknownError
 from tsumugi.core.hub.repo import (
     HubError,
+    HubRepo,
     InvalidStateError,
     SessionClosedError,
     SessionLimitError,
@@ -39,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 # 最初の版は Claude Code だけ。実際の起動のコマンドはブリッジが固定する
 AGENT_LABEL = "既定(最初の版は Claude Code)"
+# 指示の長さの上限(ローカルの会話の入力の上限と同じ)
+MAX_INSTRUCTION_CHARS = 32_000
 _NOTICE = "注意: 開始した後の外部エージェントの操作は、tsumugi の承認の対象外です。\n"
 
 _Arguments = dict[str, Any]
@@ -115,6 +119,8 @@ class HubService:
         self._audit = audit
         self._bodylog = bodylog
         self._auth = authorizer
+        self._repo = HubRepo(store)
+        self._clock = clock
         self._manager = SessionManager(
             store,
             self._backends,
@@ -182,6 +188,31 @@ class HubService:
             raise HubAccessDeniedError("ほかの基盤のセッションは操作できません")
         return info
 
+    @contextlib.asynccontextmanager
+    async def _rejections(
+        self,
+        operation: str,
+        caller: HubCaller,
+        arguments: _Arguments,
+        task_id: str | None = None,
+    ) -> AsyncIterator[None]:
+        """承認の前に断った操作も監査に残す(`ToolGate` が実行しない呼び出しを残すのと同じ)。"""
+        try:
+            yield
+        except HubAccessDeniedError, HubNotApprovedError:
+            raise  # それぞれの場所で記録している
+        except HubError as e:
+            await self._record(
+                _event_of(operation),
+                operation,
+                caller,
+                status="rejected",
+                task_id=task_id,
+                arguments=arguments,
+                reason=type(e).__name__,
+            )
+            raise
+
     def _require_configured(self, info: SessionInfo) -> None:
         """開始の後で設定から外した作業場所やバックエンドでは、続きの指示や再開をしない。"""
         if info.workspace_key not in self._workspaces:
@@ -226,7 +257,8 @@ class HubService:
         `build` は、実行する内容をいまの状態から作る。承認の前と後で 2 回呼び、内容が変わって
         いれば実行しない。
         """
-        original = await build()
+        async with self._rejections(operation, caller, {}, task_id):
+            original = await build()
         try:
             canonical = canonical_arguments(original)
         except ValueError as e:
@@ -353,18 +385,29 @@ class HubService:
                 "instruction": spec.instruction,
             }
 
-        first = await build()
-        # 上限に達していれば、承認を求める前に断る(確定の判定は SessionManager が行う)
-        if len(await self._manager.list_open()) >= self._max_sessions:
-            raise SessionLimitError(
-                f"同時に開けるセッションの上限({self._max_sessions} 件)に達しています"
-            )
+        asked = {
+            "workspace": spec.workspace_key,
+            "backend": self._default_backend if spec.backend is None else spec.backend,
+        }
+        async with self._rejections(operation, caller, {**asked, "instruction": spec.instruction}):
+            first = await build()
+            # 上限に達していれば、承認を求める前に断る(確定の判定は SessionManager が行う)
+            if len(await self._manager.list_open()) >= self._max_sessions:
+                raise SessionLimitError(
+                    f"同時に開けるセッションの上限({self._max_sessions} 件)に達しています"
+                )
         task_id = uuid.uuid4().hex
         await self._write_body(task_id, "prompt", first["instruction"], caller.requester)
         arguments, level = await self._authorize(operation, caller, adapter, task_id, build)
 
         async def action() -> SessionInfo:
             thread_id = await create_thread()
+            # 開始に失敗してもスレッドは残るので、先に Hub のスレッドとして記録する
+            await uncancellable(
+                self._repo.add_thread(
+                    caller.platform, thread_id, self._clock().astimezone(UTC).isoformat()
+                )
+            )
             return await self._manager.start(
                 platform=caller.platform,
                 thread_id=thread_id,
@@ -417,8 +460,15 @@ class HubService:
         return await self._execute(operation, caller, task_id, level, arguments, action)
 
     async def send(
-        self, session_id: str, text: str, caller: HubCaller, adapter: ApprovalChannel
+        self,
+        session_id: str,
+        text: str,
+        caller: HubCaller,
+        adapter: ApprovalChannel,
+        *,
+        notify: Callable[[], Awaitable[object]] | None = None,
     ) -> SessionInfo:
+        """指示を送る。`notify` は受け付けたことの表示で、失敗したら実行しない。"""
         operation = "hub.send"
         await self._require_admin(operation, caller, adapter)
 
@@ -433,18 +483,22 @@ class HubService:
                 "instruction": text,
             }
 
-        first = await build()
+        async with self._rejections(operation, caller, {"session_id": session_id}):
+            first = await build()
         task_id = uuid.uuid4().hex
         await self._write_body(task_id, "prompt", first["instruction"], caller.requester)
         arguments, level = await self._authorize(operation, caller, adapter, task_id, build)
         if level == Level.L1:
             # 通知できない場合は実行しない
             try:
-                await adapter.send(
-                    caller.channel_id,
-                    f"Hub の操作を実行します: {operation}",
-                    thread_id=caller.thread_id,
-                )
+                if notify is None:
+                    await adapter.send(
+                        caller.channel_id,
+                        f"Hub の操作を実行します: {operation}",
+                        thread_id=caller.thread_id,
+                    )
+                else:
+                    await notify()
             except Exception:
                 await self._record(
                     _event_of(operation),
@@ -478,6 +532,35 @@ class HubService:
         self, session_id: str, caller: HubCaller, adapter: ApprovalChannel
     ) -> SessionInfo:
         return await self._end("hub.close", session_id, caller, adapter, self._manager.close)
+
+    async def abandon(
+        self, session_id: str, caller: HubCaller, adapter: ApprovalChannel
+    ) -> tuple[SessionInfo, bool]:
+        """`close` を試し、外部を止められないときだけ、Hub 側の枠を空ける。
+
+        2 番目の値が True なら、外部を止めていない(動き続けているかもしれない)。
+        """
+        try:
+            return await self.close(session_id, caller, adapter), False
+        except (SessionOfflineError, BackendError) as e:
+            operation = "hub.close"
+            info = await self._session_for(operation, caller, session_id)
+            # 記録できなければ、閉じない
+            await self._record(
+                _event_of(operation),
+                operation,
+                caller,
+                status="abandoned",
+                task_id=uuid.uuid4().hex,
+                level=self._levels.hub_level(operation),
+                arguments={
+                    "backend": info.backend,
+                    "workspace": info.workspace_key,
+                    "session_id": info.id,
+                },
+                reason=f"外部を止めずに閉じた({type(e).__name__})",
+            )
+            return await self._manager.abandon(session_id), True
 
     async def _end(
         self,
@@ -527,6 +610,29 @@ class HubService:
         await self._require_read(caller)
         return [s for s in await self._manager.list_open() if s.platform == caller.platform]
 
+    async def check_admin(
+        self, operation: str, caller: HubCaller, adapter: ApprovalChannel
+    ) -> None:
+        """入口が、操作の前に admin かを確かめる(拒否は監査に残る)。"""
+        await self._require_admin(operation, caller, adapter)
+
+    # ---- 投稿先を決めるための参照(利用者の操作ではない。結果を利用者に返さないこと) ----
+
+    async def is_hub_thread(self, platform: str, thread_id: str) -> bool:
+        return await self._repo.is_hub_thread(platform, thread_id)
+
+    async def thread_session(self, platform: str, thread_id: str) -> SessionInfo | None:
+        return await self._manager.find_by_thread(platform, thread_id)
+
+    async def session_for_delivery(self, session_id: str) -> SessionInfo:
+        return await self._manager.get(session_id)
+
+    async def sessions_for_delivery(self) -> list[SessionInfo]:
+        return await self._manager.list_open()
+
+    def workspace_configured(self, workspace_key: str) -> bool:
+        return workspace_key in self._workspaces
+
     # ---- 起動時と定期の突き合わせ(外部の状態を読むだけ) ----
 
     async def recover(self) -> None:
@@ -556,6 +662,8 @@ class HubService:
 def _require_text(text: str) -> None:
     if not text.strip():
         raise InvalidRequestError("指示が空です")
+    if len(text) > MAX_INSTRUCTION_CHARS:
+        raise InvalidRequestError(f"指示は {MAX_INSTRUCTION_CHARS} 文字までです")
 
 
 def _event_of(operation: str) -> str:
@@ -568,6 +676,7 @@ def _event_of(operation: str) -> str:
 
 __all__ = [
     "AGENT_LABEL",
+    "MAX_INSTRUCTION_CHARS",
     "HubAccessDeniedError",
     "HubCaller",
     "HubForbiddenError",

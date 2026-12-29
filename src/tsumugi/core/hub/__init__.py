@@ -16,6 +16,7 @@ from tsumugi.core.hub.backend import (
     WorkState,
 )
 from tsumugi.core.hub.service import (
+    MAX_INSTRUCTION_CHARS,
     HubAccessDeniedError,
     HubCaller,
     HubForbiddenError,
@@ -39,6 +40,7 @@ from tsumugi.core.hub.session import (
 )
 
 __all__ = [
+    "MAX_INSTRUCTION_CHARS",
     "AgentBackend",
     "ApprovalMode",
     "BackendError",
