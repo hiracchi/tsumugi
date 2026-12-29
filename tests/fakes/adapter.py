@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from tsumugi.adapters.base import InboundHandler
@@ -54,6 +54,28 @@ class FakeAdapter:
         self._posted = asyncio.Event()
         # 全文や添付を承認者に見せられない Adapter の模擬
         self.cannot_attach = False
+        # Agent Hub の操作
+        self.agent_workspaces: list[str] | None = None
+        self.threads: list[tuple[str, str]] = []
+        self.thread_error: Exception | None = None
+        self.reactions: list[tuple[str, str, str]] = []
+        self.react_error: Exception | None = None
+
+    def enable_agent_commands(self, workspaces: Sequence[str]) -> None:
+        self.agent_workspaces = list(workspaces)
+
+    async def create_thread(self, channel_id: str, name: str) -> str:
+        if self.thread_error is not None:
+            raise self.thread_error
+        self.threads.append((channel_id, name))
+        return f"{900 + len(self.threads)}"
+
+    async def react(
+        self, channel_id: str, message_id: str, emoji: str, *, thread_id: str | None = None
+    ) -> None:
+        if self.react_error is not None:
+            raise self.react_error
+        self.reactions.append((thread_id or channel_id, message_id, emoji))
 
     async def start(self, handler: InboundHandler) -> None:
         self.handler = handler
@@ -71,7 +93,8 @@ class FakeAdapter:
     async def send(self, channel_id: str, text: str, *, thread_id: str | None = None) -> MessageRef:
         if self.send_error is not None:
             raise self.send_error
-        self.sent.append((channel_id, text))
+        # Discord と同じく、スレッドがあればスレッドに投稿する
+        self.sent.append((thread_id or channel_id, text))
         return self._ref(channel_id, thread_id)
 
     async def edit(self, ref: MessageRef, text: str) -> None:

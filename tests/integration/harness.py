@@ -160,6 +160,7 @@ async def build(
     cloud: FakeLLM | None = None,
     mcp: FakeMCP | None = None,
     start: bool = True,
+    hub_backends: dict[str, Any] | None = None,
 ) -> Harness:
     raw = raw_config(data_dir, profile)
     if change is not None:
@@ -175,6 +176,7 @@ async def build(
         providers={"local": local, "cloud": cloud},
         connector=mcp.connect,
         fetch=fetch,
+        hub_backends=hub_backends,
     )
     if start:
         await core.start()

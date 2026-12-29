@@ -6,7 +6,7 @@ import asyncio
 import io
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from typing import Any
@@ -106,7 +106,8 @@ class DiscordAdapter:
         client.event(self.on_interaction)
         self.tree = app_commands.CommandTree(client, fallback_to_global=False)
         self.tree.error(self._tree_error)
-        guild_group = self._commands(command_name, dm=False)
+        self._guild_group = guild_group = self._commands(command_name, dm=False)
+        self._agent_commands = False
         for guild_id in config.allowed_guilds:
             self.tree.add_command(guild_group, guild=discord.Object(id=int(guild_id)))
         if config.allow_dm:
@@ -171,6 +172,88 @@ class DiscordAdapter:
             await self._command(interaction, "restart", {})
 
         return group
+
+    def enable_agent_commands(self, workspaces: Sequence[str]) -> None:
+        """`/tg agent` をサーバーのコマンドに足す。DM にはスレッドがないので、足さない。"""
+        if self._agent_commands:
+            return
+        self._agent_commands = True
+        group = app_commands.Group(
+            name="agent", description="外部エージェントの操作(admin)", parent=self._guild_group
+        )
+        # 選択肢は Discord の上限が 25 件。超える場合はキーを入力する(設定にないキーは拒否する)
+        choices = (
+            [app_commands.Choice(name=w, value=w) for w in workspaces]
+            if len(workspaces) <= 25
+            else []
+        )
+
+        @group.command(name="start", description="セッションを開始する(承認が必要)")
+        @app_commands.describe(workspace="作業場所", instruction="最初の指示")
+        async def start(
+            interaction: discord.Interaction[discord.Client], workspace: str, instruction: str
+        ) -> None:
+            args = {"action": "start", "workspace": workspace}
+            await self._command(interaction, "agent", args, instruction)
+
+        if choices:
+            app_commands.choices(workspace=choices)(start)
+
+        async def run(
+            interaction: discord.Interaction[discord.Client],
+            action: str,
+            session_id: str | None,
+            **extra: Any,
+        ) -> None:
+            args: dict[str, Any] = {"action": action, **extra}
+            if session_id is not None:
+                args["session_id"] = session_id
+            await self._command(interaction, "agent", args)
+
+        @group.command(name="status", description="開いているセッションを表示する")
+        async def status(
+            interaction: discord.Interaction[discord.Client], session_id: str | None = None
+        ) -> None:
+            await run(interaction, "status", session_id)
+
+        @group.command(name="stop", description="セッションの外部の作業を停止する")
+        async def stop(
+            interaction: discord.Interaction[discord.Client], session_id: str | None = None
+        ) -> None:
+            await run(interaction, "stop", session_id)
+
+        @group.command(name="resume", description="停止したセッションを再開する(承認が必要)")
+        async def resume(
+            interaction: discord.Interaction[discord.Client], session_id: str | None = None
+        ) -> None:
+            await run(interaction, "resume", session_id)
+
+        @group.command(name="close", description="セッションを閉じて枠を空ける")
+        @app_commands.describe(abandon="止められないときは、外部を止めずに閉じる")
+        async def close(
+            interaction: discord.Interaction[discord.Client],
+            session_id: str | None = None,
+            abandon: bool = False,
+        ) -> None:
+            await run(interaction, "close", session_id, abandon=abandon)
+
+    async def create_thread(self, channel_id: str, name: str) -> str:
+        channel = await self._channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            raise ValueError("このチャンネルにはスレッドを作れません")
+        thread = await channel.create_thread(
+            name=name[:100], type=discord.ChannelType.public_thread, auto_archive_duration=1440
+        )
+        return str(thread.id)
+
+    async def react(
+        self, channel_id: str, message_id: str, emoji: str, *, thread_id: str | None = None
+    ) -> None:
+        destination = await self._channel(thread_id or channel_id)
+        get_partial = getattr(destination, "get_partial_message", None)
+        if not callable(get_partial):
+            raise ValueError("リアクションを付けられないチャンネルです")
+        await get_partial(int(message_id)).add_reaction(emoji)
 
     async def _tree_error(
         self, interaction: discord.Interaction[discord.Client], error: app_commands.AppCommandError

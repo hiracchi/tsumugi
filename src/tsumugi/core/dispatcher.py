@@ -7,11 +7,12 @@ import re
 from collections.abc import Mapping
 from dataclasses import replace
 
-from tsumugi.adapters.base import Adapter
+from tsumugi.adapters.base import Adapter, HubAdapter
 from tsumugi.core.attachments import AttachmentError, AttachmentProcessor, is_image
 from tsumugi.core.auth import Authorizer
 from tsumugi.core.bodylog import BodyLog
 from tsumugi.core.commands import Commands
+from tsumugi.core.hub_entry import HubEntry
 from tsumugi.core.llm.presets import PresetRegistry
 from tsumugi.core.queue import Job, QueueClosedError, QueueFullError, TaskQueue
 from tsumugi.core.store.repos import SettingsRepo
@@ -53,6 +54,13 @@ class Dispatcher:
         self._deny_response = deny_response
         self._notify_members = notify_members
         self._retain_days = retain_days
+        self._hub: HubEntry | None = None
+        self._hub_adapters: Mapping[str, HubAdapter] = {}
+
+    def attach_hub(self, hub: HubEntry, adapters: Mapping[str, HubAdapter]) -> None:
+        """Agent Hub を組み込む。呼ばなければ、受信の扱いは変わらない。"""
+        self._hub = hub
+        self._hub_adapters = adapters
 
     async def __call__(self, msg: InboundMessage) -> None:
         adapter = self._adapters.get(msg.platform)
@@ -73,11 +81,29 @@ class Dispatcher:
 
     async def _handle(self, adapter: Adapter, msg: InboundMessage) -> None:
         command = msg.command or "ai"
+        hub_adapter = self._hub_adapters.get(msg.platform)
+        hub = self._hub if hub_adapter is not None else None
+        # agent はコマンドの権限表にないので、基盤とユーザーの確認の後、admin の確認は Hub が行う
+        if (
+            hub is not None
+            and hub_adapter is not None
+            and command == "agent"
+            and self._auth.check_access(msg).allowed
+        ):
+            await hub.command(hub_adapter, msg)
+            return
         if not (await self._auth.authorize(msg)).allowed:
             if self._deny_response == "reply":
                 await self._reply(adapter, msg, "この操作は利用できません")
             return
         if command == "ai":
+            # Hub のスレッドへの投稿は、ローカルの LLM に渡さない
+            if (
+                hub is not None
+                and hub_adapter is not None
+                and await hub.thread_message(hub_adapter, msg)
+            ):
+                return
             await self._submit(adapter, msg)
         else:
             await self._commands.run(adapter, command, msg)
