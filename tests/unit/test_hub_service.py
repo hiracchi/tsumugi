@@ -286,6 +286,8 @@ async def test_non_admin_is_refused_for_every_operation(hub: Hub, caller: HubCal
         (StartSpec(SPEC_WS, INSTRUCTION, backend="other"), SessionOfflineError),
         (StartSpec(SPEC_WS, "  \n"), InvalidRequestError),
         (StartSpec(SPEC_WS, "bad \udc80"), InvalidRequestError),
+        (StartSpec(SPEC_WS, "! rm -rf x"), InvalidRequestError),
+        (StartSpec(SPEC_WS, "/permissions"), InvalidRequestError),
     ],
 )
 async def test_invalid_request_asks_no_approval(

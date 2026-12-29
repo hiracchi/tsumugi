@@ -13,7 +13,8 @@ from tsumugi.config import ConfigError, TsumugiConfig, load_config
 from tsumugi.config.loader import DataDirLock
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
-EXAMPLES = sorted(CONFIGS.glob("*.example.yaml"))
+# hub-bridge の設定は別の形式(test_bridge.py で確かめる)
+EXAMPLES = sorted(p for p in CONFIGS.glob("*.example.yaml") if p.name != "hub-bridge.example.yaml")
 
 
 def env_for(cfg: TsumugiConfig) -> dict[str, str]:

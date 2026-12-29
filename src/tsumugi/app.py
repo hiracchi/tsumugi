@@ -25,6 +25,7 @@ from tsumugi.core.commands import Commands
 from tsumugi.core.dispatcher import Dispatcher
 from tsumugi.core.gate import ToolGate
 from tsumugi.core.hub import AgentBackend, HubService
+from tsumugi.core.hub.repo import HubRepo
 from tsumugi.core.hub_entry import HubEntry
 from tsumugi.core.isolation import UserPaths
 from tsumugi.core.levels import ToolLevels
@@ -225,6 +226,8 @@ class App:
         )
         if cfg.hub is not None and cfg.hub.enabled and hub_backends:
             self._build_hub(loaded, hub_backends, levels, auth)
+        else:
+            self.dispatcher.block_disabled_hub_threads(HubRepo(self.store).is_hub_thread)
 
     def _build_hub(
         self,

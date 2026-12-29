@@ -126,7 +126,8 @@ def collect_warnings(config: TsumugiConfig) -> list[str]:
             )
     if config.hub is not None and config.hub.enabled:
         warnings.append(
-            "hub.enabled: true ですが、Hub はまだ実装されていないため、この設定では何も起動しません"
+            "hub.enabled: true ですが、Hub の接続先(Orca)はまだ実装されていないため、"
+            "セッションは開始できません"
         )
     return warnings
 
