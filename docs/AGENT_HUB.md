@@ -420,16 +420,14 @@ C の条件:
 
 ### 5.7 ホストで行う準備(オーナーの作業。Linux)
 
-次の操作は、tsumugi は行わない。
+配備ファイル(`compose.hub.yaml`、`deploy/tmpfiles.d/tsumugi-hub.conf`、`deploy/systemd/tsumugi-hub-bridge.service`)を使った具体的な手順は [AGENT_HUB_DEPLOY.md](AGENT_HUB_DEPLOY.md) にまとめる。次の操作は、tsumugi は自動で行わず、オーナーがホストで準備する。
 
-1. ソケット用のグループを GID 10001 で作り、ブリッジを動かす利用者を加える(ほかの利用者は加えない)。
-2. ソケット用のディレクトリを作り、所有者をその利用者、グループを 10001、権限を `2750` にする。`/run` の下は再起動で消えるので、systemd の `tmpfiles.d` などで作り直す。
-3. 状態のディレクトリを、同じ利用者の所有で `0700` にする(ソケットのディレクトリの外)。
-4. 32 バイト以上の乱数のトークンを作り、ブリッジ側の環境ファイル(`0600`)と bot の `.env` に同じ値を置く。コマンドの引数には書かない。
-5. `configs/hub-bridge.example.yaml` を元に設定を作り、所有者だけが書ける権限にする。`orca` の節にトークンの環境ファイルを `protected_paths` として書く。
-6. Bash サンドボックスが起動することを確かめ(`/sandbox`)、作業場所を Claude Code で一度開いて信頼する。
-
-コンテナへのマウントと常駐の設定は、配備の段階(PR7)で足す。rootless のコンテナの実行環境では GID の対応が変わるので、確認が要る。
+1. GID `10001` のグループを用意し、ブリッジを動かす利用者だけを加える(グループ追加後は `systemd --user` へ反映するためホストを再起動する)。
+2. `tmpfiles.d` でソケット用のディレクトリ(`/run/tsumugi-hub`、所有者・グループ `10001`・権限 `2750`)を作り、状態のディレクトリ(`~/.local/state/tsumugi-hub` など、ソケットの外)を `0700` で作る。
+3. 作業場所の外にブリッジ専用の clone(`~/.local/share/tsumugi-hub/app`)と設定ディレクトリ(`~/.config/tsumugi-hub`、`0700`)を置き、32 バイト以上の乱数のトークンをブリッジの環境ファイル(`0600`)と bot の `.env` に同じ値で置く(引数には渡さない)。
+4. `configs/hub-bridge.example.yaml` を元に設定(`0600`)を作り、`orca.protected_paths` に設定ディレクトリ、app ディレクトリ、bot の `.env` があるディレクトリを入れる。
+5. 作業場所を Claude Code で一度開いて信頼する。`orca.allow_shell: true` にする人だけ、Bash サンドボックスが起動することも確かめる(`/sandbox`。既定は `false`)。
+6. `tsumugi hub-bridge --check` と `tsumugi hub-check` で権限と接続を確かめ、`systemd --user`(lingering 有効)と `docker compose -f compose.yaml -f compose.hub.yaml` で常駐させる。rootless Docker や `userns-remap` では GID の対応が変わるため未確認。
 
 ### 5.4 外部エージェントの出力は信用しない
 

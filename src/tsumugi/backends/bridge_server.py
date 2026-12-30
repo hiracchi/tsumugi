@@ -125,6 +125,38 @@ def check_directory(path: Path, *, gid: int | None) -> None:
             raise ConfigError([f"上の階層を、ほかの利用者が変えられます: {path.name}"])
 
 
+def _is_executable_file(path: Path) -> bool:
+    try:
+        return path.is_file() and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+def check_bridge_paths(config: BridgeConfig) -> None:
+    """ソケットのパスの長さと、ソケット・状態のディレクトリの権限を確かめる。"""
+    if len(os.fsencode(config.socket)) > _SOCKET_PATH_MAX:
+        raise ConfigError(["ソケットのパスが長すぎます"])
+    check_directory(config.socket.parent, gid=config.socket_gid)
+    check_directory(config.state_dir, gid=None)
+
+
+def check_bridge_preflight(config: BridgeConfig) -> None:
+    """`hub-bridge --check` の検査。ファイルやソケットは作らない。"""
+    orca = config.orca
+    if orca is None:
+        raise ConfigError(["orca の設定がありません"])
+    check_bridge_paths(config)
+    if config.socket_gid != os.getegid() and config.socket_gid not in os.getgroups():
+        raise ConfigError(["実行する利用者が socket_gid のグループに属していません"])
+    problems = [
+        f"{label} は実行できるファイルではありません"
+        for label, binary in (("orca.cli", orca.cli), ("orca.claude", orca.claude))
+        if not _is_executable_file(binary)
+    ]
+    if problems:
+        raise ConfigError(problems)
+
+
 def _remove_stale_socket(path: Path) -> None:
     """残っている古いソケットだけを消す。動いている相手がいれば、消さずに断る。"""
     try:
@@ -190,10 +222,7 @@ class BridgeServer:
     async def start(self) -> None:
         cfg = self._config
         path = cfg.socket
-        if len(os.fsencode(path)) > _SOCKET_PATH_MAX:
-            raise ConfigError(["ソケットのパスが長すぎます"])
-        check_directory(path.parent, gid=cfg.socket_gid)
-        check_directory(cfg.state_dir, gid=None)
+        check_bridge_paths(cfg)
         try:
             self._locks.append(_lock(cfg.state_dir / "bridge.lock"))
             self._locks.append(_lock(path.parent / ".bridge.lock"))

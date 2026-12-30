@@ -172,6 +172,8 @@ docker build -t tsumugi:latest .
 scripts/check_docker.sh tsumugi:latest
 ```
 
+`personal` インスタンスで Agent Hub(ホストの外部エージェントとの連携)を使う場合は、`compose.hub.yaml` を重ねて起動し、ホスト側で `tsumugi hub-bridge` を常駐させます。準備と配備の手順は [docs/AGENT_HUB_DEPLOY.md](docs/AGENT_HUB_DEPLOY.md) を参照してください。
+
 ## 既知の問題
 
 - `duckduckgo-mcp-server` 0.7.0 は、DuckDuckGo 側の遮断(HTTP 202)で検索が失敗する可能性があります

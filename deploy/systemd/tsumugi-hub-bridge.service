@@ -1,0 +1,30 @@
+# Agent Hub のホスト側ブリッジ(ユーザーサービスの例: ~/.config/systemd/user/tsumugi-hub-bridge.service)。
+# 手順は docs/AGENT_HUB_DEPLOY.md を参照。
+
+[Unit]
+Description=tsumugi Agent Hub bridge
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# Orca が後から起動してもブリッジは動き続けるため、Requires= は付けない。
+# Orca もユーザーサービスとして動かしている場合は、After=orca.service などを追加できる。
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/tsumugi-hub/hub-bridge.env
+ExecStart=%h/.local/share/tsumugi-hub/app/.venv/bin/tsumugi hub-bridge --config %h/.config/tsumugi-hub/hub-bridge.yaml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# ProtectSystem= や PrivateTmp= など名前空間を使う指定は入れない
+# (ユーザーサービスでは、非特権の名前空間が制限された環境で起動できなくなるため)。
+# MemoryDenyWriteExecute= も入れない(呼び出す Orca の CLI が Node.js の JIT を使いうるため)。
+
+[Install]
+WantedBy=default.target

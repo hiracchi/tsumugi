@@ -16,12 +16,12 @@ from tsumugi.adapters.base import Adapter, AdapterStartError
 from tsumugi.app import DB_NAME, App, protect_process_memory, run_app
 from tsumugi.backends.bridge_client import BridgeBackend
 from tsumugi.backends.bridge_config import BridgeConfig, load_bridge_config
-from tsumugi.backends.bridge_server import run_bridge
+from tsumugi.backends.bridge_server import check_bridge_preflight, run_bridge
 from tsumugi.backends.orca_backend import OrcaBackend, OrcaSettings
 from tsumugi.backends.wire import BACKEND_NAME
 from tsumugi.config.loader import ConfigError, DataDirLock, LoadedConfig, load_config
 from tsumugi.core.audit import AuditLog
-from tsumugi.core.hub import AgentBackend
+from tsumugi.core.hub import AgentBackend, BackendError
 from tsumugi.core.policy import check_mcp_config, load_tool_levels
 from tsumugi.core.store.db import Store
 
@@ -110,9 +110,28 @@ def create_bridge_backend(config: BridgeConfig) -> AgentBackend | None:
     )
 
 
-def _hub_bridge(path: Path) -> int:
+async def _hub_check(loaded: LoadedConfig) -> int:
+    backends = create_hub_backends(loaded)
+    if backends is None:
+        print("ブリッジへの接続: 失敗 hub が有効ではありません", file=sys.stderr)
+        return 1
+    try:
+        for backend in backends.values():
+            await backend.capabilities()
+    except BackendError as e:
+        print(f"ブリッジへの接続: 失敗 {e}", file=sys.stderr)
+        return 1
+    print("ブリッジへの接続: OK")
+    return 0
+
+
+def _hub_bridge(path: Path, *, check: bool = False) -> int:
     protect_process_memory()
     loaded = load_bridge_config(path, os.environ)
+    if check:
+        check_bridge_preflight(loaded.config)
+        print("ブリッジの設定と権限: OK")
+        return 0
     # 設定ファイル自体も、エージェントに読み書きさせない
     config = loaded.config
     if config.orca is not None:
@@ -142,9 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("check-config", "設定を検証する"),
         ("migrate", "DB のマイグレーションを適用する"),
         ("hub-bridge", "ホストで Agent Hub の橋渡しを動かす(bot とは別の設定)"),
+        ("hub-check", "ホストの hub-bridge への接続を検証する"),
     ):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--config", required=True, type=Path, help="設定ファイルのパス")
+        if name == "hub-bridge":
+            p.add_argument("--check", action="store_true", help="起動せず設定と権限を検証する")
     audit = sub.add_parser("audit", help="監査ログの操作")
     audit_sub = audit.add_subparsers(dest="audit_command", required=True)
     verify = audit_sub.add_parser("verify", help="ハッシュチェーンを検証する")
@@ -154,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command in ("run", "hub-bridge"):
+    if args.command == "run" or (args.command == "hub-bridge" and not args.check):
         handler = logging.StreamHandler(sys.stderr)
         handler.addFilter(
             lambda record: (
@@ -175,13 +197,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         # ブリッジは bot の設定を読まない
         if args.command == "hub-bridge":
-            return _hub_bridge(args.config)
+            return _hub_bridge(args.config, check=bool(args.check))
         loaded = _load(args)
         if args.command == "check-config":
             print("設定は有効です")
             return 0
         if args.command == "audit":
             return asyncio.run(_audit_verify(loaded))
+        if args.command == "hub-check":
+            return asyncio.run(_hub_check(loaded))
         with DataDirLock(loaded.config.instance.data_dir):
             if args.command == "migrate":
                 applied = asyncio.run(_migrate(loaded))
