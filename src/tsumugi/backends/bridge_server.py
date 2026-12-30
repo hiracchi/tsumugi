@@ -651,12 +651,15 @@ def _event(event: BackendEvent, scrub: Callable[[str], str]) -> dict[str, Any]:
             "complete": prompt.complete and len(text) <= wire.MAX_PROMPT_CHARS,
         }
     message = event.message
-    return {
+    result: dict[str, Any] = {
         "cursor": event.cursor,
         "state": event.state,
         "message": None if message is None else scrub(message)[: wire.MAX_MESSAGE_CHARS],
         "prompt": body,
     }
+    if event.note is not None:
+        result["note"] = event.note
+    return result
 
 
 def _error(code: wire.ErrorCode, reason: ErrorReason | None = None) -> dict[str, Any]:

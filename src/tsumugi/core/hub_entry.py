@@ -56,6 +56,10 @@ _NOTICES: dict[WorkState, str] = {
     "failed": "失敗しました。詳しくは Orca の画面で確認してください。",
     "stopped": "停止しました。",
 }
+_REJECTED_NOTICE = (
+    "承認されなかったので、作業を止めて次の指示を待っています。"
+    "続きはこのスレッドに投稿してください。"
+)
 _UNKNOWN_OUTCOME = (
     "結果が分かりません。自動で再実行はしません。Orca の画面を確かめてから、"
     "必要なら `/tg agent close` でセッションを閉じてください。"
@@ -238,6 +242,10 @@ class HubEntry:
         # プロンプトの本文は投稿しない(構造化された状態だけを知らせる)
         if update.message is not None:
             await self._post_reply(adapter, info.thread_id, update.message)
+        if update.note == "rejected":
+            self._noticed[info.id] = update.state
+            await self._post(adapter, info.thread_id, info.thread_id, _REJECTED_NOTICE)
+            return
         if self._noticed.get(info.id) == update.state:
             return
         self._noticed[info.id] = update.state

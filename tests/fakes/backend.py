@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from tsumugi.core.hub.backend import (
     BackendError,
@@ -132,6 +132,7 @@ class FakeBackend:
         *,
         message: str | None = None,
         prompt: PendingPrompt | None = None,
+        note: Literal["rejected"] | None = None,
     ) -> BackendEvent:
         """テスト用: セッションに出来事を追加し、発行した BackendEvent を返す。"""
         session = self._get_session(ref)
@@ -140,6 +141,7 @@ class FakeBackend:
             state=state,
             message=message,
             prompt=prompt,
+            note=note,
         )
         session.events.append(event)
         if prompt is not None:

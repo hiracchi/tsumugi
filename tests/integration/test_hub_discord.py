@@ -492,6 +492,32 @@ async def test_failed_is_announced_once(hub: Hub) -> None:
     assert sum("失敗しました" in t for t in hub.texts(thread)) == 1
 
 
+async def test_rejected_approval_announces_once_without_completion_notice(
+    make_hub: HubFactory,
+) -> None:
+    backend = FakeBackend(name="orca")
+    hub = await make_hub(backend)
+    thread = await hub.start()
+    prompt = PendingPrompt("p1", "approval", "Edit")
+    await hub.emit(thread, "waiting_approval", prompt=prompt)
+    await hub.emit(thread, "idle", note="rejected")
+    await hub.poll()
+    expected = (
+        "承認されなかったので、作業を止めて次の指示を待っています。"
+        "続きはこのスレッドに投稿してください。"
+    )
+    posted = hub.texts(thread)
+    assert posted[-1] == expected
+    assert posted.count(expected) == 1
+    assert not any("完了しました" in t for t in posted)
+
+    await hub.h.core.stop()
+    restarted = await make_hub(backend)
+    assert restarted.texts(thread) == []
+    await restarted.post(thread, "別のやり方で続けて")
+    assert backend.sent[-1][1] == "別のやり方で続けて"
+
+
 async def test_hostile_output_is_neutralized(hub: Hub) -> None:
     thread = await hub.start()
     hostile = (

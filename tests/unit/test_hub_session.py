@@ -973,6 +973,32 @@ async def test_polling_only_backend_without_event_stream(store: Store, clock: Cl
     assert drain_updates(mgr2) == [HubUpdate(s.id, "waiting_approval", message=None, prompt=prompt)]
 
 
+async def test_note_is_passed_only_from_cursor_events(store: Store, clock: Clock) -> None:
+    backend = FakeBackend(name="orca")
+    mgr = SessionManager(store, {"orca": backend}, "orca", ["tsumugi"], clock=clock)
+    s = await mgr.start(
+        platform="discord",
+        thread_id="th-note",
+        workspace_key="tsumugi",
+        instruction="x",
+        request_id="r1",
+    )
+    assert s.external_id is not None
+    ref = SessionRef("orca", s.external_id)
+    backend.add_event(ref, "waiting_approval")
+    backend.add_event(ref, "idle", note="rejected")
+    await mgr.refresh(s.id)
+    assert drain_updates(mgr) == [
+        HubUpdate(s.id, "waiting_approval"),
+        HubUpdate(s.id, "idle", note="rejected"),
+    ]
+
+    # 再起動後の状態だけの復元では note は None になる
+    mgr2 = SessionManager(store, {"orca": backend}, "orca", ["tsumugi"], clock=clock)
+    await mgr2.recover()
+    assert drain_updates(mgr2) == [HubUpdate(s.id, "idle", note=None)]
+
+
 async def test_unknown_cursor_retries_once_with_after_none(
     store: Store, clock: Clock, backend: FakeBackend
 ) -> None:

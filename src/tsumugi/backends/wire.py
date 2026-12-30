@@ -152,6 +152,7 @@ class EventModel(_Strict):
     state: WorkState
     message: Annotated[str, StringConstraints(max_length=MAX_MESSAGE_CHARS)] | None
     prompt: PromptModel | None
+    note: Literal["rejected"] | None = None
 
 
 class RefModel(_Strict):

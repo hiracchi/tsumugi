@@ -143,6 +143,7 @@ class BridgeBackend:
                 tuple(prompt.choices),
                 prompt.complete,
             ),
+            note=model.note,
         )
 
     # ---- AgentBackend ----

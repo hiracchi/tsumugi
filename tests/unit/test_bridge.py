@@ -229,6 +229,31 @@ async def test_long_output_is_cut(client: BridgeBackend, backend: FakeBackend) -
     assert rest[0].cursor > events[-1].cursor
 
 
+async def test_wire_omits_note_when_none_and_passes_rejected(
+    client: BridgeBackend, site: Site, backend: FakeBackend
+) -> None:
+    ref = await start(client)
+    fake = SessionRef("orca", ref.external_id)
+    first = backend.add_event(fake, "idle", message="通常")
+    raw_status = await raw(site, request("status", {"external_id": ref.external_id}))
+    assert raw_status is not None
+    assert "note" not in raw_status["result"]
+    raw_events = await raw(site, request("events", {"external_id": ref.external_id, "after": None}))
+    assert raw_events is not None
+    assert "note" not in raw_events["result"]["events"][0]
+    parsed = wire.EventModel.model_validate(raw_events["result"]["events"][0])
+    assert parsed.note is None
+
+    second = backend.add_event(fake, "idle", note="rejected")
+    raw_rejected = await raw(
+        site, request("events", {"external_id": ref.external_id, "after": first.cursor})
+    )
+    assert raw_rejected is not None
+    assert raw_rejected["result"]["events"][0]["note"] == "rejected"
+    assert [e async for e in client.events(ref, after=None)] == [first, second]
+    assert (await client.status(ref)).note == "rejected"
+
+
 # ---- 認証と形式 ----
 
 

@@ -26,8 +26,9 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import tsumugi
 from tsumugi.backends import orca_hook, wire
@@ -70,6 +71,8 @@ _HOOK_EVENTS = (
     "SessionStart",
     "UserPromptSubmit",
     "Stop",
+    # 確認の tool_use_id を知るためだけに使う。何も出力せず、許可の判断はしない
+    "PreToolUse",
     "PermissionRequest",
     "PostToolUse",
     "SessionEnd",
@@ -85,21 +88,38 @@ _UNSAFE_PATH_CHARS = frozenset("*?[]{}()!'\"\\\n\r")
 # `allow_shell` でないときに使わせない、シェルを動かすツール
 _SHELL_TOOLS = ("Bash", "Monitor")
 _TRUST_PROMPT = "Trust this folder?"
+_CONFIRM_MARKER = "esc to cancel"
+_CONFIRM_TAIL_LINES = 15
+_MAX_TRANSCRIPT_BYTES = 1024 * 1024
+_MAX_TRANSCRIPT_PATH_CHARS = orca_hook.MAX_TRANSCRIPT_PATH_CHARS
+_MAX_HANDLED_TOOL_USES = 50
+_MAX_PENDING_PERMISSIONS = 50
+_MAX_RECENT_TOOL_USES = 50
+_MAX_ID_CHARS = 256
+_MAX_TIMESTAMP_CHARS = 64
+_MAX_CONTENT_ITEMS = 256
+_MAX_MARKER_CHARS = 4096
+_CLOCK_SKEW_NS = 1_000_000_000
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
-    external_id    TEXT PRIMARY KEY,
-    request_id     TEXT NOT NULL UNIQUE,
-    workspace_key  TEXT NOT NULL,
-    claude_id      TEXT NOT NULL,
-    handle         TEXT,
-    state          TEXT NOT NULL,
-    stop_requested INTEGER NOT NULL DEFAULT 0,
-    next_seq       INTEGER NOT NULL DEFAULT 1,
-    started        INTEGER NOT NULL DEFAULT 0,
-    prompt_digest  TEXT,
-    submitted      TEXT,
-    created_at     REAL NOT NULL
+    external_id         TEXT PRIMARY KEY,
+    request_id          TEXT NOT NULL UNIQUE,
+    workspace_key       TEXT NOT NULL,
+    claude_id           TEXT NOT NULL,
+    handle              TEXT,
+    state               TEXT NOT NULL,
+    stop_requested      INTEGER NOT NULL DEFAULT 0,
+    next_seq            INTEGER NOT NULL DEFAULT 1,
+    started             INTEGER NOT NULL DEFAULT 0,
+    prompt_digest       TEXT,
+    submitted           TEXT,
+    created_at          REAL NOT NULL,
+    pending_permissions TEXT NOT NULL DEFAULT '[]',
+    transcript_path     TEXT,
+    handled_tool_uses   TEXT NOT NULL DEFAULT '[]',
+    recent_tool_uses    TEXT NOT NULL DEFAULT '[]'
 );
 -- 返事の本文は、bot が取り込むまでの間だけ持つ
 CREATE TABLE IF NOT EXISTS events (
@@ -110,9 +130,17 @@ CREATE TABLE IF NOT EXISTS events (
     prompt_id   TEXT,
     prompt_kind TEXT,
     prompt_text TEXT,
+    note        TEXT,
     PRIMARY KEY (external_id, seq)
 );
 """
+_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("sessions", "pending_permissions", "TEXT NOT NULL DEFAULT '[]'"),
+    ("sessions", "transcript_path", "TEXT"),
+    ("sessions", "handled_tool_uses", "TEXT NOT NULL DEFAULT '[]'"),
+    ("sessions", "recent_tool_uses", "TEXT NOT NULL DEFAULT '[]'"),
+    ("events", "note", "TEXT"),
+)
 
 
 @dataclass(frozen=True)
@@ -127,6 +155,7 @@ class OrcaSettings:
     state_dir: Path
     protected_paths: tuple[Path, ...]
     allow_shell: bool = False
+    home: Path | None = None
 
 
 class _StartFailed(OrcaError):
@@ -148,6 +177,24 @@ def _reason_of(error: OrcaError) -> ErrorReason | None:
 
 
 @dataclass(frozen=True)
+class _PendingPermission:
+    tool_name: str
+    input_digest: str
+    hook_ns: int
+    # 空なら、対応する PreToolUse がなく、拒否の判定の対象にしない
+    tool_use_id: str = ""
+
+
+@dataclass(frozen=True)
+class _ToolUse:
+    """PreToolUse のフックで知った呼び出し。"""
+
+    tool_use_id: str
+    tool_name: str
+    input_digest: str
+
+
+@dataclass(frozen=True)
 class _Row:
     external_id: str
     request_id: str
@@ -161,6 +208,185 @@ class _Row:
     prompt_digest: str | None
     submitted: str | None
     created_at: float
+    pending_permissions: tuple[_PendingPermission, ...] = ()
+    transcript_path: str | None = None
+    handled_tool_uses: tuple[str, ...] = ()
+    recent_tool_uses: tuple[_ToolUse, ...] = ()
+
+
+def _load_pending(raw: object) -> tuple[_PendingPermission, ...]:
+    if not isinstance(raw, str):
+        return ()
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(items, list):
+        return ()
+    found: list[_PendingPermission] = []
+    for item in items:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("tool_name"), str)
+            and isinstance(item.get("input_digest"), str)
+            and isinstance(item.get("hook_ns"), int)
+            and not isinstance(item.get("hook_ns"), bool)
+        ):
+            tool_use_id = item.get("tool_use_id")
+            found.append(
+                _PendingPermission(
+                    item["tool_name"],
+                    item["input_digest"],
+                    item["hook_ns"],
+                    tool_use_id if isinstance(tool_use_id, str) else "",
+                )
+            )
+    return tuple(found)
+
+
+def _dump_pending(items: Iterable[_PendingPermission]) -> str:
+    return json.dumps(
+        [
+            {
+                "tool_name": item.tool_name,
+                "input_digest": item.input_digest,
+                "hook_ns": item.hook_ns,
+                "tool_use_id": item.tool_use_id,
+            }
+            for item in items
+        ],
+        separators=(",", ":"),
+    )
+
+
+def _load_tool_uses(raw: object) -> tuple[_ToolUse, ...]:
+    if not isinstance(raw, str):
+        return ()
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(items, list):
+        return ()
+    return tuple(
+        _ToolUse(item["tool_use_id"], item["tool_name"], item["input_digest"])
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("tool_use_id"), str)
+        and isinstance(item.get("tool_name"), str)
+        and isinstance(item.get("input_digest"), str)
+    )
+
+
+def _dump_tool_uses(items: Iterable[_ToolUse]) -> str:
+    return json.dumps([item.__dict__ for item in items], separators=(",", ":"))
+
+
+def _matching_tool_use_id(recent: tuple[_ToolUse, ...], tool_name: str, digest: str) -> str:
+    """同じ道具と入力の、直近の PreToolUse の ID。なければ空。"""
+    if not tool_name or not digest:
+        return ""
+    for call in reversed(recent):
+        if call.tool_name == tool_name and call.input_digest == digest:
+            return call.tool_use_id
+    return ""
+
+
+def _load_handled(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, str):
+        return ()
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(items, list):
+        return ()
+    return tuple(item for item in items if isinstance(item, str))
+
+
+def _parse_timestamp_ns(value: object) -> int | None:
+    if not isinstance(value, str) or len(value) > _MAX_TIMESTAMP_CHARS:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    delta = parsed - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
+
+
+def _rejected_timestamp_ns(entry: dict[str, Any], tool_id: str) -> int | None:
+    if entry.get("type") != "user":
+        return None
+    denial_kind = entry.get("toolDenialKind")
+    use_result = entry.get("toolUseResult")
+    rejected = (
+        isinstance(denial_kind, str)
+        and len(denial_kind) <= _MAX_ID_CHARS
+        and denial_kind.startswith("user-rej")
+    ) or use_result == "User rejected tool use"
+    if not rejected:
+        return None
+    timestamp_ns = _parse_timestamp_ns(entry.get("timestamp"))
+    if timestamp_ns is None:
+        return None
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list) or len(content) > _MAX_CONTENT_ITEMS:
+        return None
+    has_result = any(
+        isinstance(item, dict)
+        and item.get("type") == "tool_result"
+        and item.get("tool_use_id") == tool_id
+        for item in content
+    )
+    return timestamp_ns if has_result else None
+
+
+def _is_interrupted_entry(entry: dict[str, Any]) -> bool:
+    if entry.get("type") != "user":
+        return False
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list) or len(content) > _MAX_CONTENT_ITEMS:
+        return False
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "text":
+            continue
+        text = item.get("text")
+        if (
+            isinstance(text, str)
+            and len(text) <= _MAX_MARKER_CHARS
+            and text.startswith("[Request interrupted by user")
+        ):
+            return True
+    return False
+
+
+def _rejected_tool_use_ids(
+    entries: list[dict[str, Any]],
+    pending: tuple[_PendingPermission, ...],
+    handled: frozenset[str],
+) -> list[str]:
+    """確認待ちのうち、利用者に拒否されて止まったと確かめられた tool_use の ID を返す。"""
+    matched: list[str] = []
+    for item in pending:
+        tool_id = item.tool_use_id
+        if not tool_id or tool_id in handled or tool_id in matched:
+            continue
+        for index, entry in enumerate(entries):
+            rejected_ns = _rejected_timestamp_ns(entry, tool_id)
+            if rejected_ns is None or rejected_ns + _CLOCK_SKEW_NS < item.hook_ns:
+                continue
+            tail = entries[index + 1 :]
+            if any(_is_interrupted_entry(later) for later in tail) and not any(
+                later.get("type") == "assistant" for later in tail
+            ):
+                matched.append(tool_id)
+            break
+    return matched
 
 
 def _title(request_id: str) -> str:
@@ -209,6 +435,12 @@ class OrcaBackend:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous = FULL")
         self._db.executescript(_SCHEMA)
+        for table, column, definition in _MIGRATIONS:
+            columns = {
+                r["name"] for r in self._db.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if column not in columns:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         self._locks: dict[str, asyncio.Lock] = {}
         for path in self._protected():
             if _UNSAFE_PATH_CHARS & set(os.fspath(path)):
@@ -231,9 +463,12 @@ class OrcaBackend:
 
     # ---- 起動の固定値 ----
 
+    def _home(self) -> Path:
+        return self._s.home if self._s.home is not None else Path.home()
+
     def _protected(self) -> list[Path]:
         """エージェントに読み書きさせない場所。"""
-        home = Path.home()
+        home = self._home()
         return [
             self._s.state_dir,
             *self._s.protected_paths,
@@ -359,6 +594,10 @@ class OrcaBackend:
             prompt_digest=row["prompt_digest"],
             submitted=row["submitted"],
             created_at=row["created_at"],
+            pending_permissions=_load_pending(row["pending_permissions"]),
+            transcript_path=row["transcript_path"],
+            handled_tool_uses=_load_handled(row["handled_tool_uses"]),
+            recent_tool_uses=_load_tool_uses(row["recent_tool_uses"]),
         )
 
     def _require(self, ref: SessionRef) -> _Row:
@@ -383,15 +622,16 @@ class OrcaBackend:
         *,
         message: str | None = None,
         prompt: PendingPrompt | None = None,
+        note: Literal["rejected"] | None = None,
     ) -> None:
         row = self._row(external_id)
         assert row is not None
         # 本文のない同じ状態は、繰り返さない
-        if row.state == state and message is None and prompt is None:
+        if row.state == state and message is None and prompt is None and note is None:
             return
         self._db.execute(
             "INSERT INTO events (external_id, seq, state, message, prompt_id, prompt_kind,"
-            " prompt_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " prompt_text, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 external_id,
                 row.next_seq,
@@ -400,13 +640,14 @@ class OrcaBackend:
                 None if prompt is None else prompt.prompt_id,
                 None if prompt is None else prompt.kind,
                 None if prompt is None else prompt.text,
+                note,
             ),
         )
         self._update(external_id, state=state, next_seq=row.next_seq + 1)
 
     # ---- フックの取り込み ----
 
-    def _read_spool(self, row: _Row) -> list[dict[str, Any]]:
+    def _read_spool(self, row: _Row) -> list[tuple[int, dict[str, Any]]]:
         """正しい鍵で署名され、このセッションのものだけを返す。読んだファイルは消す。"""
         spool = self._spool(row.external_id)
         try:
@@ -414,7 +655,7 @@ class OrcaBackend:
             key = self._key_file(row.external_id).read_bytes()
         except OSError:
             return []
-        records: list[dict[str, Any]] = []
+        records: list[tuple[int, dict[str, Any]]] = []
         for name in names[:_MAX_SPOOL_FILES]:
             path = spool / name
             record = self._verify(path, key)
@@ -422,7 +663,7 @@ class OrcaBackend:
             if record is None or record.get("session_id") != row.claude_id:
                 logger.warning("フックの内容を捨てました(形式か、署名か、セッションが違う)")
                 continue
-            records.append(record)
+            records.append((int(name[:20]), record))
         return records
 
     @staticmethod
@@ -452,7 +693,7 @@ class OrcaBackend:
         row = self._row(external_id)
         if row is None or row.state in _ENDED:
             return
-        for record in self._read_spool(row):
+        for hook_ns, record in self._read_spool(row):
             row = self._row(external_id)
             assert row is not None
             if row.state in _ENDED:
@@ -462,11 +703,19 @@ class OrcaBackend:
                 logger.warning("権限モードが %s ではないため、停止します", PERMISSION_MODE)
                 await self._end(row, "failed")
                 return
-            self._apply(row, record)
+            self._apply(row, record, hook_ns)
 
-    def _apply(self, row: _Row, record: dict[str, Any]) -> None:
+    def _apply(self, row: _Row, record: dict[str, Any], hook_ns: int) -> None:
         event = record.get("hook_event_name")
         external_id = row.external_id
+        transcript_path = record.get("transcript_path")
+        if (
+            isinstance(transcript_path, str)
+            and 0 < len(transcript_path) <= _MAX_TRANSCRIPT_PATH_CHARS
+            and "\x00" not in transcript_path
+            and transcript_path != row.transcript_path
+        ):
+            self._update(external_id, transcript_path=transcript_path)
         if event == "SessionStart":
             self._update(external_id, started=1)
         elif event == "UserPromptSubmit":
@@ -475,15 +724,29 @@ class OrcaBackend:
             sent = row.prompt_digest
             if sent is not None and record.get("unwrapped_digest") == sent:
                 submitted = sent
-            self._update(external_id, submitted=submitted)
+            self._update(external_id, submitted=submitted, pending_permissions="[]")
             self._emit(external_id, "running")
         elif event == "Stop":
+            self._update(external_id, pending_permissions="[]")
             message = record.get("message")
             self._emit(
                 external_id, "idle", message=message[: wire.MAX_MESSAGE_CHARS] if message else None
             )
+        elif event == "PreToolUse":
+            # 記録するだけで、状態は変えない
+            tool_use_id = record.get("tool_use_id", "")
+            digest = record.get("input_digest", "")
+            if 0 < len(tool_use_id) <= _MAX_ID_CHARS and digest:
+                call = _ToolUse(tool_use_id, record.get("tool_name", "")[:80], digest)
+                recent = [*row.recent_tool_uses, call][-_MAX_RECENT_TOOL_USES:]
+                self._update(external_id, recent_tool_uses=_dump_tool_uses(recent))
         elif event == "PermissionRequest":
             tool = record.get("tool_name", "")[:80]
+            digest = record.get("input_digest", "")
+            tool_use_id = _matching_tool_use_id(row.recent_tool_uses, tool, digest)
+            permission = _PendingPermission(tool, digest, hook_ns, tool_use_id)
+            pending = [*row.pending_permissions, permission][-_MAX_PENDING_PERMISSIONS:]
+            self._update(external_id, pending_permissions=_dump_pending(pending))
             question = tool == "AskUserQuestion"
             prompt = PendingPrompt(
                 prompt_id=f"p-{row.next_seq}",
@@ -495,11 +758,96 @@ class OrcaBackend:
                 external_id, "waiting_input" if question else "waiting_approval", prompt=prompt
             )
         elif event == "PostToolUse":
+            self._update(external_id, pending_permissions="[]")
             if row.state in ("waiting_input", "waiting_approval"):
                 self._emit(external_id, "running")
         elif event == "SessionEnd":
+            self._update(external_id, pending_permissions="[]")
             self._emit(external_id, "stopped" if row.stop_requested else "failed")
             self._remove_files(external_id)
+
+    def _read_transcript_tail(self, row: _Row) -> list[dict[str, Any]] | None:
+        """transcript のパスを確かめ、末尾最大 1 MiB の JSON 行だけを返す。"""
+        raw_path = row.transcript_path
+        if (
+            raw_path is None
+            or not (0 < len(raw_path) <= _MAX_TRANSCRIPT_PATH_CHARS)
+            or "\x00" in raw_path
+        ):
+            return None
+        path = Path(raw_path)
+        if not path.is_absolute() or ".." in path.parts or path.name != f"{row.claude_id}.jsonl":
+            return None
+        projects = self._home() / ".claude" / "projects"
+        if not path.is_relative_to(projects):
+            return None
+        try:
+            if any(p.is_symlink() for p in (path, *path.parents)):
+                return None
+            resolved = path.resolve(strict=True)
+            projects_resolved = projects.resolve(strict=True)
+            if not resolved.is_relative_to(projects_resolved):
+                return None
+            handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(handle, "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                    return None
+                offset = max(0, info.st_size - _MAX_TRANSCRIPT_BYTES)
+                if offset > 0:
+                    os.lseek(source.fileno(), offset - 1, os.SEEK_SET)
+                    chunk = source.read(_MAX_TRANSCRIPT_BYTES + 1)
+                    newline = chunk.find(b"\n")
+                    if newline < 0:
+                        return []
+                    raw = chunk[newline + 1 :]
+                else:
+                    raw = source.read(_MAX_TRANSCRIPT_BYTES)
+        except OSError:
+            return None
+        entries: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line.decode("utf-8"))
+            except UnicodeDecodeError, ValueError, RecursionError:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    async def _check_rejection(self, external_id: str) -> None:
+        """確認が端末で拒否されて止まったことを確かめられたときだけ、idle に戻す。"""
+        row = self._row(external_id)
+        if (
+            row is None
+            or row.handle is None
+            or row.state not in ("waiting_approval", "waiting_input")
+            or not row.pending_permissions
+        ):
+            return
+        entries = self._read_transcript_tail(row)
+        if not entries:
+            return
+        rejected_ids = _rejected_tool_use_ids(
+            entries, row.pending_permissions, frozenset(row.handled_tool_uses)
+        )
+        if not rejected_ids:
+            return
+        if await self._screen_has_confirmation(row.handle) is not False:
+            return
+        handled = list(row.handled_tool_uses)
+        for tool_id in rejected_ids:
+            if tool_id not in handled:
+                handled.append(tool_id)
+        self._update(
+            external_id,
+            pending_permissions="[]",
+            handled_tool_uses=json.dumps(handled[-_MAX_HANDLED_TOOL_USES:], separators=(",", ":")),
+        )
+        logger.info("確認が拒否されたため、指示待ちにします")
+        self._emit(external_id, "idle", note="rejected")
 
     # ---- Orca の端末 ----
 
@@ -546,6 +894,22 @@ class OrcaBackend:
                 if isinstance(handle, str) and HANDLE_RE.fullmatch(handle):
                     return handle
         return None
+
+    async def _screen_has_confirmation(self, handle: str) -> bool | None:
+        """画面の末尾に確認の目印があるか。読めなければ None。内容は保存もログ出力もしない。"""
+        try:
+            result = await self._run(["terminal", "read", "--terminal", handle, "--screen"])
+        except OrcaError:
+            return None
+        terminal = result.get("terminal")
+        tail = terminal.get("tail") if isinstance(terminal, dict) else None
+        if isinstance(tail, str):
+            lines = tail.splitlines()
+        elif isinstance(tail, list) and all(isinstance(line, str) for line in tail):
+            lines = "\n".join(tail).splitlines()
+        else:
+            return None
+        return any(_CONFIRM_MARKER in line.lower() for line in lines[-_CONFIRM_TAIL_LINES:])
 
     async def _not_ready_reason(self, handle: str) -> ErrorReason:
         """画面に信頼の確認が出ているかを見る。画面の内容は、保存もログ出力もしない。"""
@@ -699,6 +1063,7 @@ class OrcaBackend:
         row = self._require(ref)
         async with self._locks.setdefault(row.external_id, asyncio.Lock()):
             await self._ingest(row.external_id)
+            await self._check_rejection(row.external_id)
             row = self._require(ref)
             # 承認の画面などに文字が入ると、許可になりうる。指示待ちのときだけ送る
             if row.state != "idle" or row.handle is None:
@@ -706,6 +1071,18 @@ class OrcaBackend:
             try:
                 if not await self._alive(row.handle):
                     raise BackendError("端末がありません", reason="terminal_missing")
+            except OrcaUnavailableError as e:
+                raise BackendOfflineError("Orca を呼べません", reason="orca_unavailable") from e
+            except OrcaUnclearError as e:
+                raise OutcomeUnknownError("送れたか分かりません", reason="orca_unclear") from e
+            except OrcaError as e:
+                raise BackendError(f"送れません({e.code})") from e
+            confirmation = await self._screen_has_confirmation(row.handle)
+            if confirmation is None:
+                raise BackendError("画面を確認できません", reason="orca_unclear")
+            if confirmation:
+                raise BackendError("指示待ちではありません", reason="not_idle")
+            try:
                 await self._paste(row, text)
             except OrcaUnavailableError as e:
                 raise BackendOfflineError("Orca を呼べません", reason="orca_unavailable") from e
@@ -765,6 +1142,7 @@ class OrcaBackend:
         row = self._require(ref)
         async with self._locks.setdefault(row.external_id, asyncio.Lock()):
             await self._ingest(row.external_id)
+            await self._check_rejection(row.external_id)
             row = self._require(ref)
             if row.state in _ENDED or row.handle is None:
                 return row
@@ -808,7 +1186,10 @@ class OrcaBackend:
                 prompt = PendingPrompt(
                     item["prompt_id"], item["prompt_kind"], item["prompt_text"], complete=False
                 )
-            yield BackendEvent(_cursor(item["seq"]), item["state"], item["message"], prompt)
+            note: Literal["rejected"] | None = "rejected" if item["note"] == "rejected" else None
+            yield BackendEvent(
+                _cursor(item["seq"]), item["state"], item["message"], prompt, note=note
+            )
 
     async def read_log(self, ref: SessionRef, *, limit: int) -> str:
         raise UnsupportedOperationError("ログの取得には対応していません")
