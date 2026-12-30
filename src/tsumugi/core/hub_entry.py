@@ -16,6 +16,7 @@ from tsumugi.core.approval import visible
 from tsumugi.core.audit import mask_secrets
 from tsumugi.core.hub import (
     BackendError,
+    ErrorReason,
     HubAccessDeniedError,
     HubCaller,
     HubError,
@@ -59,6 +60,26 @@ _UNKNOWN_OUTCOME = (
     "結果が分かりません。自動で再実行はしません。Orca の画面を確かめてから、"
     "必要なら `/tg agent close` でセッションを閉じてください。"
 )
+# 理由コードから選ぶ文。外部の文章は使わない
+_REASONS: dict[ErrorReason, str] = {
+    "trust_prompt": (
+        "信頼の確認が出ている可能性があります。"
+        "作業場所を Claude Code で一度開いて確認してください。"
+    ),
+    "not_ready": "エージェントの準備ができませんでした。Orca の画面を確かめてください。",
+    "not_submitted": "指示が受け取られたことを確認できませんでした。",
+    "input_mismatch": "指示が、送った内容と違う形で受け取られました。",
+    "terminal_create_failed": "Orca で端末を作れませんでした。",
+    "terminal_missing": "Orca の端末が見つかりません。",
+    "orca_unavailable": "Orca を呼び出せません。Orca が動いているか確かめてください。",
+    "orca_unclear": "Orca の応答を確認できませんでした。",
+    "not_idle": "エージェントが指示待ちではありません。",
+    "session_limit": "同時に開けるセッションの上限に達しています。",
+    "unknown_workspace": "この作業場所は、ブリッジに設定されていません。",
+    "rate_limited": "要求が多すぎます。少し待ってください。",
+    "unauthorized": "ブリッジの認証に失敗しました。トークンの設定を確かめてください。",
+    "busy": "ブリッジが混み合っています。少し待ってください。",
+}
 
 
 def safe_external(text: str) -> str:
@@ -71,14 +92,16 @@ def safe_external(text: str) -> str:
 
 def describe_error(error: BaseException) -> str:
     """利用者に返す文。外部のエラー文は載せない。"""
+    reason = error.reason if isinstance(error, BackendError) else None
+    detail = "" if reason is None else _REASONS.get(reason, "")
     if isinstance(error, OutcomeUnknownError):
-        return _UNKNOWN_OUTCOME
+        return _UNKNOWN_OUTCOME + detail
     if isinstance(error, HubNotApprovedError):
         return "承認されなかったため、実行しませんでした。"
     if isinstance(error, HubError):
         return safe_external(str(error))
     if isinstance(error, BackendError):
-        return "外部の接続先で失敗しました。"
+        return "外部の接続先で失敗しました。" + detail
     return "処理に失敗しました。"
 
 

@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -26,6 +27,22 @@ _KEPT = (
     "notification_type",
     "reason",
 )
+# Claude Code が長めの貼り付けを受け取るときの包み。全体が 1 組で、id が一致するものだけ
+_WRAPPED_RE = re.compile(
+    r'[\r\n]*<pasted_content id="([A-Za-z0-9_-]{1,64})">(?:\r\n|\r|\n)'
+    r"(.*?)"  # 短い方から合わせて、CRLF を 1 つの改行として包みの側に入れる
+    r'(?:\r\n|\r|\n)</pasted_content id="\1">[\r\n]*',
+    re.DOTALL,
+)
+_WRAP_TAGS = ("<pasted_content id=", "</pasted_content id=")
+
+
+def unwrap_pasted(text: str) -> str | None:
+    """全体がちょうど 1 組の包みなら、その中身。そうでなければ None。"""
+    match = _WRAPPED_RE.fullmatch(text)
+    if match is None or any(tag in match[2] for tag in _WRAP_TAGS):
+        return None
+    return match[2]
 
 
 def prompt_digest(text: str) -> str:
@@ -42,6 +59,9 @@ def build_record(data: dict[str, object]) -> dict[str, object]:
     prompt = data.get("prompt")
     if isinstance(prompt, str):
         record["prompt_digest"] = prompt_digest(prompt)
+        inner = unwrap_pasted(prompt)
+        if inner is not None:
+            record["unwrapped_digest"] = prompt_digest(inner)
     return record
 
 

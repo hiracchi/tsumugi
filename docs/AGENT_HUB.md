@@ -412,6 +412,10 @@ C の条件:
 - 最初のターンの後、フックの `permission_mode` が `default` でなければ停止する。承認と質問は知らせるだけで、返さない。`read_log`、`resume`、`interrupt` は対応しない。
 - 作業場所は、Claude Code でオーナーが一度開いて「信頼する」を選んでおく(確認の画面が出ると起動は失敗する。ブリッジは答えない)。
 - **サンドボックス**: 確かめたホストでは、Claude Code の Bash サンドボックスが `apply-seccomp`(Unix ソケットの遮断)で起動できず、シェルのコマンドがすべて失敗した(拒否の側)。直すのはホストの設定(AppArmor など)で、ブリッジは遮断を外さない。
+- **シェル**: 既定(`orca.allow_shell: false`)では、起動の指定(`--disallowedTools=Bash,Monitor`)と権限の拒否規則の両方で、`Bash` と `Monitor` を使わせない。`true` にしても、ほかの守りは変えない。
+- **包まれた指示**: Claude Code は長めの貼り付けを `<pasted_content id="X">` 〜 `</pasted_content id="X">` で包んで受け取る。届いた文字列そのものか、全体がちょうど 1 組の包み(前後は改行だけ、id が一致、中身に同じタグがない)の中身のどちらかが、送った指示のハッシュと一致した場合だけ、受け取られたとする。部分一致は認めない。
+- **理由コード**: 失敗の応答は、`code` に加えて `reason`(固定の集合か `null`)を返す。`trust_prompt`、`not_ready`、`not_submitted`、`input_mismatch`、`terminal_create_failed`、`terminal_missing`、`orca_unavailable`、`orca_unclear`、`not_idle`、`session_limit`、`unknown_workspace`、`rate_limited`、`unauthorized`、`busy`。利用者向けの文は bot が理由コードから選び、外部の文章は使わない。準備ができないときは端末を閉じる前に画面を読み、信頼の確認の文字列があるかだけを見る(画面は保存もログ出力もしない)。
+- **パスの置き換え**: ブリッジは、返事、プロンプト、ログの中の作業場所の実パスをキー名に、ホームフォルダのパス(`/` を `-` にした形も)を `~` に、長さを切る前に置き換える。似た名前の別のフォルダは、途中で切って置き換えない。表記を変えたパス(エンコードや分割など)は対象外で、秘密を守る仕組みではない。
 
 ### 5.7 ホストで行う準備(オーナーの作業。Linux)
 

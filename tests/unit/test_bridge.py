@@ -276,7 +276,10 @@ VALID_START = {"workspace_key": "tsumugi", "agent": None, "instruction": "x", "r
 async def test_malformed_requests_are_refused(
     client: BridgeBackend, site: Site, backend: FakeBackend, data: bytes
 ) -> None:
-    assert await raw(site, data) == {"ok": False, "error": {"code": "bad_request"}}
+    assert await raw(site, data) == {
+        "ok": False,
+        "error": {"code": "bad_request", "reason": None},
+    }
     assert backend.calls == []
 
 
@@ -679,6 +682,100 @@ async def test_failure_after_sending_is_unknown(site: Site, answer: Any) -> None
             await start(site.client(timeout_sec=0.2))
     finally:
         server.close()
+
+
+# ---- 理由コード ----
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BackendError("MARKER-TEXT", reason="trust_prompt"),
+        BackendOfflineError("MARKER-TEXT", reason="orca_unavailable"),
+        OutcomeUnknownError("MARKER-TEXT", reason="input_mismatch"),
+        BackendError("MARKER-TEXT"),
+    ],
+)
+async def test_reason_is_passed_on_and_logged_without_text(
+    client: BridgeBackend,
+    site: Site,
+    backend: FakeBackend,
+    caplog: pytest.LogCaptureFixture,
+    error: BackendError,
+) -> None:
+    caplog.set_level("INFO")
+    backend.fail_next("start", error)
+    with pytest.raises(type(error)) as ei:
+        await start(client)
+    assert ei.value.reason == error.reason
+    assert "MARKER" not in str(ei.value)
+    text = caplog.text + (site.state_dir / "bridge.log").read_text("utf-8")
+    assert f"reason={error.reason or '-'}" in text
+    assert "MARKER" not in text
+
+
+async def test_reasons_known_to_the_bridge(
+    site: Site, running: Running, backend: FakeBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    await running.start(backend, max_sessions=1)
+    client = site.client()
+    ref = await start(client)
+    backend.add_event(SessionRef("orca", ref.external_id), "running")
+    for operation, reason in (
+        (lambda: start(client, "r2"), "session_limit"),
+        (lambda: start(client, "r3", ws="other"), "unknown_workspace"),
+        (lambda: site.client("z" * 40).capabilities(), "unauthorized"),
+    ):
+        with pytest.raises(BackendError) as ei:
+            await operation()
+        assert ei.value.reason == reason
+        assert f"{reason} reason={reason}" in caplog.text
+
+
+# ---- 手元のパスの置き換え ----
+
+
+async def test_paths_are_replaced_in_everything_returned(
+    site: Site, running: Running, backend: FakeBackend
+) -> None:
+    home = site.root / "home"
+    home.mkdir()
+    await running.start(backend, server_args={"home": home})
+    client = site.client()
+    ref = await start(client)
+    fake = SessionRef("orca", ref.external_id)
+    ws = site.workspace
+    text = f"{ws}/a.py と {home}/memo、{ws}-old と file://{ws}。"
+    # 作業場所のキーが 2 つとも同じパスなので、先に書いたキーになる
+    expected = f"tsumugi/a.py と ~/memo、{ws}-old と file://tsumugi。"
+    prompt = PendingPrompt("q1", "question", text, (text,), complete=True)
+    backend.add_event(fake, "waiting_input", message=text, prompt=prompt)
+    backend.append_log(fake, text)
+
+    (event,) = [e async for e in client.events(ref, after=None)]
+    status = await client.status(ref)
+    for found in (event, status):
+        assert found.message == expected
+        assert found.prompt is not None
+        assert found.prompt.text == expected
+        assert found.prompt.choices == (expected,)
+    assert await client.read_log(ref, limit=1000) == expected
+    assert await client.read_log(ref, limit=4) == expected[-4:]
+
+
+async def test_paths_are_replaced_before_cutting(
+    site: Site, running: Running, backend: FakeBackend
+) -> None:
+    await running.start(backend)
+    client = site.client()
+    ref = await start(client)
+    head = "x" * (wire.MAX_MESSAGE_CHARS - 5)
+    backend.add_event(
+        SessionRef("orca", ref.external_id), "idle", message=f"{head} {site.workspace}/a"
+    )
+    (event,) = [e async for e in client.events(ref, after=None)]
+    assert event.message == f"{head} tsum"
 
 
 # ---- 起動時の確認 ----

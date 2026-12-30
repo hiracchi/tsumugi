@@ -28,6 +28,7 @@ from pydantic import BaseModel, ValidationError
 from tsumugi.backends import wire
 from tsumugi.backends.bridge_config import BridgeConfig, LoadedBridgeConfig
 from tsumugi.backends.bridge_state import BridgeState, digest
+from tsumugi.backends.scrub import Scrubber
 from tsumugi.config.loader import ConfigError
 from tsumugi.core.hub.backend import (
     AgentBackend,
@@ -35,6 +36,7 @@ from tsumugi.core.hub.backend import (
     BackendEvent,
     BackendOfflineError,
     Capabilities,
+    ErrorReason,
     OutcomeUnknownError,
     PromptNotOpenError,
     SessionRef,
@@ -56,6 +58,14 @@ _SOCKET_PATH_MAX = 100
 # 1 分あたりの上限。停止(止める側の操作)は、制限しない
 _RATE_LIMITS = {"all": 1200, "change": 30, "start": 6, "unauthorized": 30}
 _CHANGE_OPS = frozenset({"start", "send", "resume", "answer", "decide", "interrupt"})
+# ブリッジだけで理由が分かるコード。理由コードも同じ名前
+_OWN_REASONS: dict[wire.ErrorCode, ErrorReason] = {
+    "session_limit": "session_limit",
+    "unknown_workspace": "unknown_workspace",
+    "rate_limited": "rate_limited",
+    "unauthorized": "unauthorized",
+    "busy": "busy",
+}
 
 
 class BridgeError(Exception):
@@ -157,8 +167,10 @@ class BridgeServer:
         clock: Callable[[], float] = time.monotonic,
         read_timeout_sec: float = _READ_TIMEOUT_SEC,
         backend_timeout_sec: float = _BACKEND_TIMEOUT_SEC,
+        home: Path | None = None,
     ) -> None:
         self._config: BridgeConfig = loaded.config
+        self._scrub = Scrubber(loaded.config.workspaces, home or Path.home())
         self._token = loaded.token
         self._backend = backend
         self._rate = RateLimiter(_RATE_LIMITS, clock)
@@ -277,6 +289,7 @@ class BridgeServer:
                 # 要求は読み捨てて、実行していないと答える(読まずに閉じると、相手には分からない)
                 async with asyncio.timeout(_BUSY_TIMEOUT_SEC):
                     await reader.readline()
+                logger.warning("-: busy reason=busy")
                 await self._respond(writer, _error("busy"))
                 return
             await self._serve_one(reader, writer)
@@ -319,7 +332,9 @@ class BridgeServer:
         if not hmac.compare_digest(request.token.encode("utf-8", "surrogatepass"), self._token):
             if not self._rate.allow("unauthorized"):
                 return _error("rate_limited")
-            logger.warning("認証に失敗した要求を断りました")
+            # 認証していない相手の文字列は、ログに出さない
+            op = request.op if request.op in wire.PARAMS else "-"
+            logger.warning("%s: unauthorized reason=unauthorized", op)
             return _error("unauthorized")
         model = wire.PARAMS.get(request.op)
         if model is None:
@@ -335,17 +350,18 @@ class BridgeServer:
             logger.warning("%s: 送れない形の文字列を断りました", request.op)
             return _error("bad_request")
         if request.op != "stop" and not self._allowed_rate(request.op):
-            logger.warning("%s: 頻度の上限を超えました", request.op)
+            logger.warning("%s: rate_limited reason=rate_limited", request.op)
             return _error("rate_limited")
         try:
             result = await self._dispatch(request.op, params)
         except BridgeError as e:
-            logger.info("%s: %s", request.op, e.code)
+            logger.info("%s: %s reason=%s", request.op, e.code, _OWN_REASONS.get(e.code, "-"))
             return _error(e.code)
         except Exception as e:
             code = _code_of(e, changes=request.op in _CHANGE_OPS or request.op == "stop")
-            logger.info("%s: %s(%s)", request.op, code, type(e).__name__)
-            return _error(code)
+            reason = e.reason if isinstance(e, BackendError) else None
+            logger.info("%s: %s reason=%s(%s)", request.op, code, reason or "-", type(e).__name__)
+            return _error(code, reason)
         if request.op in _CHANGE_OPS or request.op == "stop":
             logger.info("%s: ok", request.op)
         return {"ok": True, "result": result}
@@ -521,7 +537,10 @@ class BridgeServer:
             case wire.LogParams():
                 ref, _ = self._entry(params.external_id)
                 await self._require(lambda c: c.log)
-                text = await self._bounded(self._backend.read_log(ref, limit=params.limit))
+                # パスを置き換える前に切らないように、多めに受け取ってから切る
+                text = self._scrub(
+                    await self._bounded(self._backend.read_log(ref, limit=wire.MAX_LOG_CHARS))
+                )
                 return {"text": text[-params.limit :] if params.limit else ""}
         raise BridgeError("bad_request")
 
@@ -595,7 +614,7 @@ class BridgeServer:
             self.state.set_active(external_id, False)
             raise
         self._release_if_ended(external_id, event)
-        return _event(event)
+        return _event(event, self._scrub)
 
     async def _events(self, params: wire.EventsParams) -> dict[str, Any]:
         ref, _ = self._entry(params.external_id)
@@ -605,7 +624,7 @@ class BridgeServer:
             found: list[dict[str, Any]] = []
             size = 0
             async for event in self._backend.events(ref, after=params.after):
-                item = _event(event)
+                item = _event(event, self._scrub)
                 size += len(wire.encode(item))
                 # 応答に収まる分だけ返す。続きは、次の呼び出しで cursor の後から読む
                 if found and size > _EVENTS_BUDGET_BYTES:
@@ -616,28 +635,32 @@ class BridgeServer:
         return {"events": await self._bounded(read())}
 
 
-def _event(event: BackendEvent) -> dict[str, Any]:
-    """外部の出力は、長さを切ってから渡す。"""
+def _event(event: BackendEvent, scrub: Callable[[str], str]) -> dict[str, Any]:
+    """外部の出力は、手元のパスを置き換え、長さを切ってから渡す。"""
     prompt = event.prompt
+    body: dict[str, Any] | None = None
+    if prompt is not None:
+        text = scrub(prompt.text)
+        choices = prompt.choices[: wire.MAX_CHOICES]
+        body = {
+            "prompt_id": prompt.prompt_id,
+            "kind": prompt.kind,
+            "text": text[: wire.MAX_PROMPT_CHARS],
+            "choices": [scrub(c)[: wire.MAX_CHOICE_CHARS] for c in choices],
+            # 切った場合は、全体ではない
+            "complete": prompt.complete and len(text) <= wire.MAX_PROMPT_CHARS,
+        }
+    message = event.message
     return {
         "cursor": event.cursor,
         "state": event.state,
-        "message": None if event.message is None else event.message[: wire.MAX_MESSAGE_CHARS],
-        "prompt": None
-        if prompt is None
-        else {
-            "prompt_id": prompt.prompt_id,
-            "kind": prompt.kind,
-            "text": prompt.text[: wire.MAX_PROMPT_CHARS],
-            "choices": [c[: wire.MAX_CHOICE_CHARS] for c in prompt.choices[: wire.MAX_CHOICES]],
-            # 切った場合は、全体ではない
-            "complete": prompt.complete and len(prompt.text) <= wire.MAX_PROMPT_CHARS,
-        },
+        "message": None if message is None else scrub(message)[: wire.MAX_MESSAGE_CHARS],
+        "prompt": body,
     }
 
 
-def _error(code: wire.ErrorCode) -> dict[str, Any]:
-    return {"ok": False, "error": {"code": code}}
+def _error(code: wire.ErrorCode, reason: ErrorReason | None = None) -> dict[str, Any]:
+    return {"ok": False, "error": {"code": code, "reason": reason or _OWN_REASONS.get(code)}}
 
 
 def _code_of(error: Exception, *, changes: bool) -> wire.ErrorCode:
