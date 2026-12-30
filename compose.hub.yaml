@@ -1,0 +1,23 @@
+# Agent Hub を使うときだけ compose.yaml に重ねる上書きファイル(docs/AGENT_HUB_DEPLOY.md)。
+# Hub を使わない場合は指定しない。
+#
+#   TSUMUGI_PERSONAL_DIR=/etc/tsumugi/personal \
+#     docker compose -f compose.yaml -f compose.hub.yaml up -d tsumugi-personal
+#
+# 以後の up、再起動、更新でも毎回 -f compose.yaml -f compose.hub.yaml の 2 つを指定すること
+# (compose.yaml だけで up -d すると、ソケットのマウントが外れる)。
+#
+# - ホストのディレクトリ(/run/tsumugi-hub など)がないとコンテナは起動しない
+#   (create_host_path: false で、Docker に root 所有のディレクトリを作らせないため)。
+# - ソケット単体ではなくディレクトリごとマウントするのは、ブリッジの再起動でソケットが
+#   作り直されてもコンテナ内からそのまま見えるようにするため。
+# - コンテナのプロセスは最初から gid 10001 で動くため、group_add は不要。
+services:
+  tsumugi-personal:
+    volumes:
+      - type: bind
+        source: ${TSUMUGI_HUB_SOCKET_DIR:-/run/tsumugi-hub}
+        target: /run/tsumugi-hub
+        read_only: true
+        bind:
+          create_host_path: false

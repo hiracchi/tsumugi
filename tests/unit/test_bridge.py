@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import signal
 import socket
 import tempfile
+import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -22,7 +24,7 @@ from tsumugi.backends import wire
 from tsumugi.backends.bridge_client import BridgeBackend
 from tsumugi.backends.bridge_config import BridgeConfig, LoadedBridgeConfig, load_bridge_config
 from tsumugi.backends.bridge_server import MAX_CONNECTIONS, BridgeServer, run_bridge
-from tsumugi.config.loader import ConfigError
+from tsumugi.config.loader import ConfigError, DataDirLock
 from tsumugi.core.hub import (
     BackendError,
     BackendOfflineError,
@@ -991,3 +993,224 @@ async def test_run_bridge_stops_on_signal(site: Site, backend: FakeBackend) -> N
     async with asyncio.timeout(5):
         assert await task == 0
     assert not site.socket.exists()
+
+
+# ---- 事前確認のコマンド(hub-bridge --check / hub-check) ----
+
+
+def make_orca_bins(site: Site) -> dict[str, Any]:
+    bins = site.root / "bins"
+    bins.mkdir(mode=0o700)
+    orca_bin = bins / "orca"
+    claude_bin = bins / "claude"
+    for binary in (orca_bin, claude_bin):
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        binary.chmod(0o755)
+    return {
+        "cli": str(orca_bin),
+        "claude": str(claude_bin),
+        "model": "haiku",
+        "worktree": f"path:{site.workspace}",
+    }
+
+
+def make_bot_config(site: Site, *, hub: dict[str, Any] | None) -> Path:
+    data: dict[str, Any] = {
+        "version": 1,
+        "instance": {"name": "p", "profile": "personal", "data_dir": str(site.root / "bot-data")},
+        "adapters": [{"type": "discord", "token_env": "T_DISCORD"}],
+        "auth": {"admins": [{"id": "discord:0000000000000000003", "name": "me"}]},
+        "llm": {
+            "default_preset": "fast",
+            "presets": {"fast": {"provider": "p", "model": "m"}},
+            "providers": {"p": {"kind": "openai_compat", "base_url": "http://localhost:1/v1"}},
+        },
+        "audit": {"hmac_key_env": "T_HMAC"},
+    }
+    if hub is not None:
+        data["hub"] = hub
+    path = site.root / "bot.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+@contextlib.contextmanager
+def running_bridge_thread(site: Site, backend: FakeBackend | None = None) -> Iterator[FakeBackend]:
+    fake = backend or FakeBackend(name="orca")
+    ready = threading.Event()
+    holder: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        async def run() -> None:
+            stopping = asyncio.Event()
+            holder.append((asyncio.get_running_loop(), stopping))
+            server = BridgeServer(site.loaded(), fake)
+            try:
+                await server.start()
+            except BaseException as exc:
+                errors.append(exc)
+                ready.set()
+                return
+            ready.set()
+            try:
+                await stopping.wait()
+            finally:
+                await server.close()
+
+        asyncio.run(run())
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    assert ready.wait(timeout=5)
+    if errors:
+        thread.join(timeout=5)
+        raise errors[0]
+    try:
+        yield fake
+    finally:
+        loop, stopping = holder[0]
+        loop.call_soon_threadsafe(stopping.set)
+        thread.join(timeout=5)
+
+
+def test_bridge_check_succeeds_without_creating_files(
+    site: Site, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret_token = "MARKER-CHECK-TOKEN-" + "t" * 24
+    monkeypatch.setattr(cli, "protect_process_memory", lambda: None)
+    monkeypatch.setenv("T_BRIDGE", secret_token)
+    path = write_config(site, site.data(orca=make_orca_bins(site)))
+    assert cli.main(["hub-bridge", "--config", str(path), "--check"]) == 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "ブリッジの設定と権限: OK" in captured.out
+    assert captured.err == ""
+    assert str(site.root) not in combined
+    assert secret_token not in combined
+    assert "MARKER-CHECK-TOKEN" not in combined
+    assert list(site.sock_dir.iterdir()) == []
+    assert list(site.state_dir.iterdir()) == []
+
+
+def test_bridge_check_reports_errors_without_paths_tokens_or_files(
+    site: Site, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret_token = "MARKER-CHECK-TOKEN-" + "t" * 24
+    monkeypatch.setattr(cli, "protect_process_memory", lambda: None)
+    orca = make_orca_bins(site)
+
+    def check(data: dict[str, Any], expected: str) -> None:
+        monkeypatch.setenv("T_BRIDGE", secret_token)
+        path = write_config(site, data)
+        assert cli.main(["hub-bridge", "--config", str(path), "--check"]) == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert captured.out == ""
+        assert captured.err.startswith("エラー:")
+        assert expected in captured.err
+        assert str(site.root) not in combined
+        assert secret_token not in combined
+        assert "MARKER-CHECK-TOKEN" not in combined
+        assert list(site.sock_dir.iterdir()) == []
+        assert list(site.state_dir.iterdir()) == []
+
+    # orca の節がない
+    check(site.data(), "orca")
+
+    # ディレクトリの権限の誤り
+    site.sock_dir.chmod(0o755)
+    check(site.data(orca=orca), "権限が緩すぎます")
+    site.sock_dir.chmod(0o750)
+
+    site.state_dir.chmod(0o750)
+    check(site.data(orca=orca), "権限が緩すぎます")
+    site.state_dir.chmod(0o700)
+
+    # 実行する利用者が socket_gid のグループに属していない
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "getegid", lambda: os.getgid() + 1)
+        mp.setattr(os, "getgroups", lambda: [])
+        check(site.data(orca=orca), "socket_gid")
+
+    # 実行ファイルがない、実行権限がない、ディレクトリである
+    check(site.data(orca={**orca, "cli": str(site.root / "missing-orca")}), "orca.cli")
+    non_exec = site.root / "noexec"
+    non_exec.write_text("x", encoding="utf-8")
+    non_exec.chmod(0o644)
+    check(site.data(orca={**orca, "claude": str(non_exec)}), "orca.claude")
+    check(site.data(orca={**orca, "cli": str(site.workspace)}), "orca.cli")
+
+
+def test_hub_check_cli(
+    site: Site, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail_adapters(*args: Any) -> Any:
+        raise AssertionError("hub-check ではアダプタを作らない")
+
+    monkeypatch.setenv("T_DISCORD", "d" * 24)
+    monkeypatch.setenv("T_HMAC", "h" * 32)
+    monkeypatch.setattr(cli, "create_adapters", fail_adapters)
+    hub_cfg = {
+        "enabled": True,
+        "bridge": {"socket": str(site.socket), "token_env": "T_BRIDGE"},
+        "workspaces": ["tsumugi"],
+    }
+
+    # hub が無効
+    disabled_cfg = make_bot_config(site, hub=None)
+    assert cli.main(["hub-check", "--config", str(disabled_cfg)]) == 1
+    captured = capsys.readouterr()
+    assert "hub" in captured.err
+    assert str(site.root) not in captured.out + captured.err
+    assert not (site.root / "bot-data").exists()
+
+    # 接続できない(ブリッジが動いていない)
+    monkeypatch.setenv("T_BRIDGE", TOKEN)
+    enabled_cfg = make_bot_config(site, hub=hub_cfg)
+    assert cli.main(["hub-check", "--config", str(enabled_cfg)]) == 1
+    captured = capsys.readouterr()
+    assert "ブリッジへの接続: 失敗" in captured.err
+    assert str(site.root) not in captured.out + captured.err
+    assert TOKEN not in captured.out + captured.err
+    assert not (site.root / "bot-data").exists()
+
+    # 成功(DB を作らず、DataDirLock が取られていても動く)
+    with running_bridge_thread(site) as fake:
+        assert cli.main(["hub-check", "--config", str(enabled_cfg)]) == 0
+        captured = capsys.readouterr()
+        assert "ブリッジへの接続: OK" in captured.out
+        assert str(site.root) not in captured.out + captured.err
+        assert TOKEN not in captured.out + captured.err
+        assert not (site.root / "bot-data").exists()
+        assert fake.called_ops() == ["capabilities"]
+
+        with DataDirLock(site.root / "bot-data"):
+            assert cli.main(["hub-check", "--config", str(enabled_cfg)]) == 0
+            assert "ブリッジへの接続: OK" in capsys.readouterr().out
+
+        # トークン違い(unauthorized)
+        wrong_token = "MARKER-WRONG-TOKEN-" + "w" * 24
+        monkeypatch.setenv("T_BRIDGE", wrong_token)
+        assert cli.main(["hub-check", "--config", str(enabled_cfg)]) == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "ブリッジへの接続: 失敗" in captured.err
+        assert "unauthorized" in captured.err
+        assert str(site.root) not in combined
+        assert TOKEN not in combined
+        assert wrong_token not in combined
+        assert "MARKER-WRONG-TOKEN" not in combined
+
+        # ブリッジ側の接続先が応答しない(offline)
+        monkeypatch.setenv("T_BRIDGE", TOKEN)
+        fake.fail_next("capabilities", RuntimeError("MARKER-BACKEND-DOWN"))
+        assert cli.main(["hub-check", "--config", str(enabled_cfg)]) == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "ブリッジへの接続: 失敗" in captured.err
+        assert "offline" in captured.err
+        assert "MARKER-BACKEND-DOWN" not in combined
+        assert str(site.root) not in combined
+        assert TOKEN not in combined
