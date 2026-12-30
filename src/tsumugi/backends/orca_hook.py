@@ -15,9 +15,11 @@ import re
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_MESSAGE_CHARS = 200_000
+MAX_TRANSCRIPT_PATH_CHARS = 4096
 _KEPT = (
     "hook_event_name",
     "session_id",
@@ -51,6 +53,13 @@ def prompt_digest(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8", "replace")).hexdigest()
 
 
+def input_digest(tool_input: Mapping[str, object]) -> str:
+    """ツールの入力を比べるためのハッシュ(フックの記録どうしの対応に使う)。"""
+    cleaned = {k: v for k, v in tool_input.items() if v is not False and v is not None and v != ""}
+    dumped = json.dumps(cleaned, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(dumped.encode("utf-8", "replace")).hexdigest()
+
+
 def build_record(data: dict[str, object]) -> dict[str, object]:
     record: dict[str, object] = {k: data[k] for k in _KEPT if isinstance(data.get(k), str)}
     message = data.get("last_assistant_message")
@@ -62,6 +71,16 @@ def build_record(data: dict[str, object]) -> dict[str, object]:
         inner = unwrap_pasted(prompt)
         if inner is not None:
             record["unwrapped_digest"] = prompt_digest(inner)
+    tool_input = data.get("tool_input")
+    if isinstance(tool_input, dict):
+        record["input_digest"] = input_digest(tool_input)
+    transcript_path = data.get("transcript_path")
+    if (
+        isinstance(transcript_path, str)
+        and 0 < len(transcript_path) <= MAX_TRANSCRIPT_PATH_CHARS
+        and "\x00" not in transcript_path
+    ):
+        record["transcript_path"] = transcript_path
     return record
 
 

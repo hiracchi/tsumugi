@@ -106,6 +106,7 @@ class BackendEvent:
     state: WorkState
     message: str | None = None
     prompt: PendingPrompt | None = None
+    note: Literal["rejected"] | None = None
 
 
 class AgentBackend(Protocol):

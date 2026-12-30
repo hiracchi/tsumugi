@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from tsumugi.core.hub.backend import (
     AgentBackend,
@@ -75,6 +76,7 @@ class HubUpdate:
     # 取り込んだ時点の、直近の指示の ID と指示した人(本文ログの紐付け用)
     instruction_id: str | None = None
     requester: str | None = None
+    note: Literal["rejected"] | None = None
 
 
 @dataclass
@@ -450,6 +452,7 @@ class SessionManager:
                         prompt=ev.prompt,
                         instruction_id=updated.instruction_id,
                         requester=updated.requester,
+                        note=ev.note if updated.state == ev.state else None,
                     )
                 )
             return updated
@@ -508,6 +511,7 @@ class SessionManager:
                         prompt=st.prompt,
                         instruction_id=updated.instruction_id,
                         requester=updated.requester,
+                        note=st.note if updated.state == st.state else None,
                     )
                 )
             elif kind == "state_only":
