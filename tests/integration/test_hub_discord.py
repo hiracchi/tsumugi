@@ -320,6 +320,44 @@ async def test_start_failure_keeps_the_thread_and_says_so(
     assert hub.ops("send") == 0
 
 
+@pytest.mark.parametrize(
+    ("error", "expected", "guess"),
+    [
+        (BackendError("MARKER", reason="trust_prompt"), "信頼の確認が出ている可能性", True),
+        (BackendError("MARKER", reason="not_ready"), "準備ができませんでした", False),
+        (BackendError("MARKER", reason="not_submitted"), "受け取られたことを確認できません", False),
+        (BackendError("MARKER", reason="input_mismatch"), "違う形で受け取られました", False),
+        (BackendError("MARKER", reason="terminal_create_failed"), "端末を作れません", False),
+        (BackendError("MARKER", reason="terminal_missing"), "端末が見つかりません", False),
+        (BackendOfflineError("MARKER", reason="orca_unavailable"), "Orca を呼び出せません", False),
+        (OutcomeUnknownError("MARKER", reason="orca_unclear"), "応答を確認できません", False),
+        (BackendError("MARKER", reason="not_idle"), "指示待ちではありません", False),
+        (BackendError("MARKER", reason="session_limit"), "上限に達しています", False),
+        (BackendError("MARKER", reason="unknown_workspace"), "設定されていません", False),
+        (BackendError("MARKER", reason="rate_limited"), "要求が多すぎます", False),
+        (BackendOfflineError("MARKER", reason="unauthorized"), "認証に失敗しました", False),
+        (BackendOfflineError("MARKER", reason="busy"), "混み合っています", False),
+    ],
+)
+async def test_failure_reason_is_explained(
+    hub: Hub, error: BackendError, expected: str, guess: bool
+) -> None:
+    hub.backend.fail_next("start", error)
+    thread = await hub.start()
+    message = hub.texts(thread)[-1]
+    assert expected in message
+    assert ("信頼の確認" in message) is guess
+    assert ("結果が分かりません" in message) is isinstance(error, OutcomeUnknownError)
+    assert "MARKER" not in message
+
+
+async def test_long_reply_is_attached_as_received(hub: Hub) -> None:
+    thread = await hub.start()
+    message = "tsumugi/a.py と ~/memo\n" * 200
+    await hub.emit(thread, "idle", message=message)
+    assert hub.h.adapter.files == [(thread, "reply.md", message.encode("utf-8"))]
+
+
 async def test_denied_start_creates_no_thread(hub: Hub) -> None:
     hub.h.on_approval(ALICE, approve=False)
     await hub.agent(text=INSTRUCTION, action="start", workspace="tsumugi")

@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from tsumugi.core.hub.backend import ApprovalMode, WorkState
+from tsumugi.core.hub.backend import ApprovalMode, ErrorReason, WorkState
 
 VERSION = 1
 MAX_REQUEST_BYTES = 256 * 1024
@@ -168,6 +168,7 @@ class LogModel(_Strict):
 
 class ErrorModel(_Strict):
     code: ErrorCode
+    reason: ErrorReason | None = None
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

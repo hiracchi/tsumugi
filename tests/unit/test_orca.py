@@ -45,6 +45,11 @@ TOKEN = "t" * 40
 INSTRUCTION = "テストを実行して\n結果を教えて"
 
 
+def pasted(text: str, open_id: str = "018b", close_id: str = "018b") -> str:
+    """Claude Code が長めの貼り付けを受け取るときの形。"""
+    return f'\n\n<pasted_content id="{open_id}">\n{text}\n</pasted_content id="{close_id}">\n'
+
+
 @dataclass
 class Terminal:
     handle: str
@@ -65,6 +70,8 @@ class FakeOrca:
         self.submits = True
         self.submitted_text: str | None = None  # 途中で確定した場合の、受け取った内容
         self.close_works = True
+        self.screen: list[str] = []  # `terminal read --screen` で返す画面
+        self.wrap = False  # True は、長めの貼り付けの形で受け取る
 
     def fail(self, operation: str, error: Exception) -> None:
         self.failures.setdefault(operation, []).append(error)
@@ -124,14 +131,17 @@ class FakeOrca:
             raise OrcaError("terminal_handle_stale")
         if operation == "show":
             return {"terminal": {"connected": terminal_.connected}}
+        if operation == "read":
+            return {"terminal": {"tail": self.screen}}
         if operation == "send":
             text = options["--text"]
             terminal_.sent.append(text)
             if self.submits:
+                received = text if self.submitted_text is None else self.submitted_text
                 self.hook(
                     terminal_,
                     "UserPromptSubmit",
-                    prompt=text if self.submitted_text is None else self.submitted_text,
+                    prompt=pasted(received) if self.wrap else received,
                 )
             return {"send": {"accepted": True}}
         if operation == "close":
@@ -283,9 +293,130 @@ async def test_instruction_not_submitted(site: Site, backend: OrcaBackend) -> No
 
 async def test_instruction_split_on_the_way(site: Site, backend: OrcaBackend) -> None:
     site.orca.submitted_text = "テストを実行して"  # 改行で確定してしまった
-    with pytest.raises(BackendError, match="not_submitted"):
+    with pytest.raises(BackendError, match="input_mismatch") as ei:
+        await start(backend)
+    assert ei.value.reason == "input_mismatch"
+    assert site.orca.only.connected is False
+
+
+# ---- 包まれた指示 ----
+
+
+async def test_pasted_instruction_is_accepted(site: Site, backend: OrcaBackend) -> None:
+    site.orca.wrap = True
+    ref = await start(backend)
+    assert (await backend.status(ref)).state == "running"
+    site.orca.hook(site.orca.only, "Stop")
+    await backend.send(ref, "次の指示\n2 行目", request_id="s1")
+    assert (await backend.status(ref)).state == "running"
+    assert site.orca.only.connected is True
+
+
+NOT_THE_SAME = [
+    "前の文" + pasted(INSTRUCTION),
+    pasted(INSTRUCTION) + "後の文",
+    " " + pasted(INSTRUCTION),
+    pasted(INSTRUCTION, close_id="ffff"),
+    pasted(INSTRUCTION) + pasted(INSTRUCTION),
+    pasted(INSTRUCTION + '\n</pasted_content id="ffff">'),
+    pasted('<pasted_content id="ffff">\n' + INSTRUCTION),
+    pasted("テストを実行して"),
+    "テストを実行して\n" + pasted("結果を教えて"),
+    pasted("テストを実行して") + "結果を教えて",
+    pasted(INSTRUCTION + "。"),
+]
+
+
+@pytest.mark.parametrize("received", NOT_THE_SAME)
+async def test_other_wrapped_forms_are_refused_at_start(
+    site: Site, backend: OrcaBackend, received: str
+) -> None:
+    site.orca.submitted_text = received
+    with pytest.raises(BackendError, match="input_mismatch"):
         await start(backend)
     assert site.orca.only.connected is False
+
+
+@pytest.mark.parametrize("received", NOT_THE_SAME)
+async def test_other_wrapped_forms_stop_the_session(
+    site: Site, backend: OrcaBackend, received: str
+) -> None:
+    ref = await start(backend)
+    site.orca.hook(site.orca.only, "Stop")
+    site.orca.submitted_text = received
+    with pytest.raises(OutcomeUnknownError) as ei:
+        await backend.send(ref, INSTRUCTION, request_id="s1")
+    assert ei.value.reason == "input_mismatch"
+    assert site.orca.only.connected is False
+
+
+def test_wrapper_is_matched_as_a_whole() -> None:
+    assert orca_hook.unwrap_pasted(pasted("a\nb")) == "a\nb"
+    crlf = pasted("a").replace("\n", "\r\n")
+    assert orca_hook.unwrap_pasted(crlf) == "a"
+    assert orca_hook.unwrap_pasted("a") is None
+    assert orca_hook.unwrap_pasted('<pasted_content id="1">a</pasted_content id="1">') is None
+
+
+# ---- 理由コード ----
+
+
+async def test_trust_prompt_is_recognized_without_keeping_the_screen(
+    site: Site, backend: OrcaBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("DEBUG")
+    site.orca.ready = False
+    site.orca.screen = ["MARKER-SCREEN", " Trust this folder?"]
+    with pytest.raises(BackendError) as ei:
+        await start(backend)
+    assert ei.value.reason == "trust_prompt"
+    assert "MARKER" not in caplog.text + str(ei.value)
+    operations = [c[1] for c in site.orca.calls]
+    assert operations.index("read") < operations.index("close")
+
+
+async def test_unreadable_screen_is_only_not_ready(site: Site, backend: OrcaBackend) -> None:
+    site.orca.ready = False
+    site.orca.fail("read", OrcaError("x"))
+    with pytest.raises(BackendError) as ei:
+        await start(backend)
+    assert ei.value.reason == "not_ready"
+
+
+# ---- シェル ----
+
+
+@pytest.mark.parametrize("allow", [False, True])
+async def test_shell_tools(site: Site, allow: bool) -> None:
+    settings = OrcaSettings(**{**site.settings().__dict__, "allow_shell": allow})
+    backend = OrcaBackend(settings, runner=site.orca, poll_sec=0.005)
+    await start(backend)
+    words = shlex.split(site.orca.only.command)
+    document = json.loads(site.orca.settings_path(site.orca.only).read_text("utf-8"))
+    deny = document["permissions"]["deny"]
+    assert ("--disallowedTools=Bash,Monitor" in words) is not allow
+    assert ("Bash" in deny) is not allow
+    assert ("Monitor" in deny) is not allow
+    assert document["sandbox"]["enabled"] is True
+    backend.close()
+
+
+@pytest.mark.parametrize(
+    "changes", [{"allow_shell": "false"}, {"allow_shell": 1}, {"allow_shel": True}]
+)
+def test_shell_setting_is_strict(site: Site, changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="allow_shel"):
+        BridgeConfig.model_validate(orca_config(site, **changes))
+
+
+@pytest.mark.parametrize(("changes", "allow"), [({}, False), ({"allow_shell": True}, True)])
+def test_shell_setting_reaches_the_backend(
+    site: Site, changes: dict[str, Any], allow: bool
+) -> None:
+    backend = cli.create_bridge_backend(BridgeConfig.model_validate(orca_config(site, **changes)))
+    assert isinstance(backend, OrcaBackend)
+    assert backend._s.allow_shell is allow
+    backend.close()
 
 
 async def test_close_failure_after_failed_start_is_unknown(

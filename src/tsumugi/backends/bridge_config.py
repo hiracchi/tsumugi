@@ -16,6 +16,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     ValidationError,
     model_validator,
@@ -37,6 +38,8 @@ class OrcaConfig(BaseModel):
     worktree: Annotated[str, StringConstraints(pattern=r"^(path:/[^\n]+|id:[A-Za-z0-9:/._-]+)$")]
     # エージェントに読み書きさせない場所(トークンの環境ファイルなど)
     protected_paths: list[Path] = Field(default_factory=list)
+    # True にすると、エージェントにシェル(Bash と Monitor)を使わせる
+    allow_shell: StrictBool = False
 
 
 class BridgeConfig(BaseModel):

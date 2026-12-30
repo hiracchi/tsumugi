@@ -109,11 +109,11 @@ class BridgeBackend:
             if response.get("ok") is True and isinstance(response.get("result"), dict):
                 result: dict[str, Any] = response["result"]
                 return result
-            code = wire.ErrorModel.model_validate(response["error"]).code
+            error = wire.ErrorModel.model_validate(response["error"])
         except ValueError, KeyError, ValidationError:
             raise OutcomeUnknownError("ブリッジの応答を読めません") from None
-        # ブリッジの文は使わない(コードだけで分ける)
-        raise _ERRORS[code](f"ブリッジが断りました({code})")
+        # ブリッジの文は使わない(コードと理由コードだけで分ける)
+        raise _ERRORS[error.code](f"ブリッジが断りました({error.code})", reason=error.reason)
 
     @staticmethod
     def _parse[M: BaseModel](model: type[M], result: dict[str, Any]) -> M:

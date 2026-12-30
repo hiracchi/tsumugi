@@ -45,6 +45,7 @@ from tsumugi.core.hub.backend import (
     BackendEvent,
     BackendOfflineError,
     Capabilities,
+    ErrorReason,
     OutcomeUnknownError,
     PendingPrompt,
     SessionRef,
@@ -81,6 +82,9 @@ _SPOOL_NAME_RE = re.compile(r"[0-9]{20}-[0-9]+\.json")
 _EXTERNAL_ID_RE = re.compile(r"oc-[0-9a-f]{32}")
 _ENDED: frozenset[str] = frozenset({"stopped", "failed"})
 _UNSAFE_PATH_CHARS = frozenset("*?[]{}()!'\"\\\n\r")
+# `allow_shell` でないときに使わせない、シェルを動かすツール
+_SHELL_TOOLS = ("Bash", "Monitor")
+_TRUST_PROMPT = "Trust this folder?"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -122,6 +126,25 @@ class OrcaSettings:
     workspaces: dict[str, Path]
     state_dir: Path
     protected_paths: tuple[Path, ...]
+    allow_shell: bool = False
+
+
+class _StartFailed(OrcaError):
+    """開始の準備や最初の指示が、期待どおりにならなかった。"""
+
+    def __init__(self, reason: ErrorReason) -> None:
+        super().__init__(reason)
+        self.reason: ErrorReason = reason
+
+
+def _reason_of(error: OrcaError) -> ErrorReason | None:
+    if isinstance(error, _StartFailed):
+        return error.reason
+    if isinstance(error, OrcaUnavailableError):
+        return "orca_unavailable"
+    if isinstance(error, OrcaUnclearError):
+        return "orca_unclear"
+    return None
 
 
 @dataclass(frozen=True)
@@ -240,9 +263,12 @@ class OrcaBackend:
         }
         protected = self._protected()
         read_only = self._read_only()
+        deny = permission_rules(protected) + permission_rules(read_only, ("Edit",))
+        if not self._s.allow_shell:
+            deny += _SHELL_TOOLS
         return {
             "permissions": {
-                "deny": permission_rules(protected) + permission_rules(read_only, ("Edit",)),
+                "deny": deny,
                 "disableBypassPermissionsMode": "disable",
                 "defaultMode": PERMISSION_MODE,
             },
@@ -281,6 +307,9 @@ class OrcaBackend:
             "--strict-mcp-config",
             "--disable-slash-commands",
         ]
+        if not self._s.allow_shell:
+            # 複数の値を取る指定なので、後ろの引数を飲み込まないように 1 引数にする
+            argv.append(f"--disallowedTools={','.join(_SHELL_TOOLS)}")
         workspace = self._s.workspaces[row.workspace_key]
         return f"cd -- {shlex.quote(str(workspace))} && exec {shlex.join(argv)}"
 
@@ -441,7 +470,12 @@ class OrcaBackend:
         if event == "SessionStart":
             self._update(external_id, started=1)
         elif event == "UserPromptSubmit":
-            self._update(external_id, submitted=record.get("prompt_digest", ""))
+            # 包みの中身が送った指示と一致すれば、送ったとおりに受け取られたとする
+            submitted = record.get("prompt_digest", "")
+            sent = row.prompt_digest
+            if sent is not None and record.get("unwrapped_digest") == sent:
+                submitted = sent
+            self._update(external_id, submitted=submitted)
             self._emit(external_id, "running")
         elif event == "Stop":
             message = record.get("message")
@@ -513,6 +547,20 @@ class OrcaBackend:
                     return handle
         return None
 
+    async def _not_ready_reason(self, handle: str) -> ErrorReason:
+        """画面に信頼の確認が出ているかを見る。画面の内容は、保存もログ出力もしない。"""
+        try:
+            result = await self._run(["terminal", "read", "--terminal", handle, "--screen"])
+        except OrcaError:
+            return "not_ready"
+        terminal = result.get("terminal")
+        tail = terminal.get("tail") if isinstance(terminal, dict) else None
+        if isinstance(tail, list):
+            tail = "\n".join(line for line in tail if isinstance(line, str))
+        if isinstance(tail, str) and _TRUST_PROMPT in tail:
+            return "trust_prompt"
+        return "not_ready"
+
     async def _wait(self, external_id: str, check: str) -> bool:
         """フックを取り込みながら、条件が満たされるのを待つ。"""
         timeout = self._ready_timeout if check == "started" else self._submit_timeout
@@ -551,7 +599,9 @@ class OrcaBackend:
     async def start(
         self, *, workspace_key: str, agent: str | None, instruction: str, request_id: str
     ) -> SessionRef:
-        if agent is not None or workspace_key not in self._s.workspaces:
+        if workspace_key not in self._s.workspaces:
+            raise BackendError("使えない指定です", reason="unknown_workspace")
+        if agent is not None:
             raise BackendError("使えない指定です")
         external_id = f"oc-{uuid.uuid4().hex}"
         # 記録を作る前から終わるまで、ほかの操作と突き合わせを待たせる
@@ -597,13 +647,15 @@ class OrcaBackend:
                 raise OrcaUnclearError("bad_output")
         except OrcaUnavailableError as e:
             self._forget(external_id)
-            raise BackendOfflineError("Orca を呼べません") from e
+            raise BackendOfflineError("Orca を呼べません", reason="orca_unavailable") from e
         except OrcaUnclearError as e:
             # 作られたかもしれないので、記録は残す(名前で後から見つける)
-            raise OutcomeUnknownError("端末を作れたか分かりません") from e
+            raise OutcomeUnknownError("端末を作れたか分かりません", reason="orca_unclear") from e
         except OrcaError as e:
             self._forget(external_id)
-            raise BackendError(f"端末を作れません({e.code})") from e
+            raise BackendError(
+                f"端末を作れません({e.code})", reason="terminal_create_failed"
+            ) from e
         self._update(external_id, handle=handle)
         await self._start_turn(external_id, instruction)
 
@@ -611,22 +663,32 @@ class OrcaBackend:
         """準備を待って最初の指示を送る。できなければ端末を閉じて、実行していないことにする。"""
         try:
             if not await self._wait(external_id, "started"):
-                logger.warning("準備ができません(信頼の確認が出ている可能性があります)")
-                raise OrcaError("not_ready")
+                row = self._row(external_id)
+                assert row is not None
+                assert row.handle is not None
+                # 端末を閉じる前に、画面を確かめる
+                reason = await self._not_ready_reason(row.handle)
+                logger.warning("準備ができません(reason=%s)", reason)
+                raise _StartFailed(reason)
             row = self._row(external_id)
             assert row is not None
             await self._paste(row, instruction)
             if not await self._wait(external_id, "submitted"):
-                raise OrcaError("not_submitted")
+                row = self._row(external_id)
+                assert row is not None
+                mismatch = row.submitted is not None and row.submitted != row.prompt_digest
+                raise _StartFailed("input_mismatch" if mismatch else "not_submitted")
         except OrcaError as e:
             row = self._row(external_id)
             assert row is not None
             try:
                 await self._end(row, "failed")
             except OrcaError as close_error:
-                raise OutcomeUnknownError("端末を閉じられたか分かりません") from close_error
+                raise OutcomeUnknownError(
+                    "端末を閉じられたか分かりません", reason=_reason_of(e)
+                ) from close_error
             self._forget(external_id)
-            raise BackendError(f"開始できませんでした({e.code})") from e
+            raise BackendError(f"開始できませんでした({e.code})", reason=_reason_of(e)) from e
 
     def _forget(self, external_id: str) -> None:
         self._remove_files(external_id)
@@ -640,27 +702,31 @@ class OrcaBackend:
             row = self._require(ref)
             # 承認の画面などに文字が入ると、許可になりうる。指示待ちのときだけ送る
             if row.state != "idle" or row.handle is None:
-                raise BackendError("指示待ちではありません")
+                raise BackendError("指示待ちではありません", reason="not_idle")
             try:
                 if not await self._alive(row.handle):
-                    raise BackendError("端末がありません")
+                    raise BackendError("端末がありません", reason="terminal_missing")
                 await self._paste(row, text)
             except OrcaUnavailableError as e:
-                raise BackendOfflineError("Orca を呼べません") from e
+                raise BackendOfflineError("Orca を呼べません", reason="orca_unavailable") from e
             except OrcaUnclearError as e:
-                raise OutcomeUnknownError("送れたか分かりません") from e
+                raise OutcomeUnknownError("送れたか分かりません", reason="orca_unclear") from e
             except OrcaError as e:
                 raise BackendError(f"送れません({e.code})") from e
             if not await self._wait(row.external_id, "submitted"):
                 current = self._require(ref)
+                mismatch = (
+                    current.submitted is not None and current.submitted != current.prompt_digest
+                )
+                reason: ErrorReason = "input_mismatch" if mismatch else "not_submitted"
                 if current.submitted is not None and current.state not in _ENDED:
                     # 途中で確定するなど、送った内容と違う形で受け取られた
                     logger.warning("送った内容と違う入力になったため、停止します")
                     try:
                         await self._end(current, "failed")
                     except OrcaError as e:
-                        raise OutcomeUnknownError("停止できたか分かりません") from e
-                raise OutcomeUnknownError("受け取られたか分かりません")
+                        raise OutcomeUnknownError("停止できたか分かりません", reason=reason) from e
+                raise OutcomeUnknownError("受け取られたか分かりません", reason=reason)
 
     async def answer(self, ref: SessionRef, prompt_id: str, text: str) -> None:
         raise UnsupportedOperationError("質問には Orca の画面で答えてください")
@@ -682,13 +748,15 @@ class OrcaBackend:
                 if row.handle is None:
                     handle = await self._find_terminal(row.request_id)
                     if handle is None and not self._grace_over(row):
-                        raise OutcomeUnknownError("端末がまだ見つからないため、停止できません")
+                        raise OutcomeUnknownError(
+                            "端末がまだ見つからないため、停止できません", reason="terminal_missing"
+                        )
                     row = _replace_handle(row, handle)
                 await self._end(row, "stopped")
             except OrcaUnavailableError as e:
-                raise BackendOfflineError("Orca を呼べません") from e
+                raise BackendOfflineError("Orca を呼べません", reason="orca_unavailable") from e
             except OrcaError as e:
-                raise OutcomeUnknownError("停止できたか分かりません") from e
+                raise OutcomeUnknownError("停止できたか分かりません", reason=_reason_of(e)) from e
 
     async def resume(self, ref: SessionRef, *, request_id: str) -> SessionRef:
         raise UnsupportedOperationError("再開には対応していません")
@@ -703,9 +771,9 @@ class OrcaBackend:
             try:
                 alive = await self._alive(row.handle)
             except OrcaUnavailableError as e:
-                raise BackendOfflineError("Orca を呼べません") from e
+                raise BackendOfflineError("Orca を呼べません", reason="orca_unavailable") from e
             except OrcaError as e:
-                raise BackendError("端末の状態を読めません") from e
+                raise BackendError("端末の状態を読めません", reason=_reason_of(e)) from e
             if not alive:
                 # 終わる直前のフックが残っていれば、先に取り込む
                 await self._ingest(row.external_id)

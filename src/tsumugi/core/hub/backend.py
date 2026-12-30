@@ -27,8 +27,31 @@ ApprovalMode = Literal[
 ]
 
 
+# 失敗の理由コード。固定の集合だけで、外部の文章は入れない
+ErrorReason = Literal[
+    "trust_prompt",
+    "not_ready",
+    "not_submitted",
+    "input_mismatch",
+    "terminal_create_failed",
+    "terminal_missing",
+    "orca_unavailable",
+    "orca_unclear",
+    "not_idle",
+    "session_limit",
+    "unknown_workspace",
+    "rate_limited",
+    "unauthorized",
+    "busy",
+]
+
+
 class BackendError(Exception):
     """バックエンド操作の失敗を表す基底例外。"""
+
+    def __init__(self, *args: object, reason: ErrorReason | None = None) -> None:
+        super().__init__(*args)
+        self.reason: ErrorReason | None = reason
 
 
 class UnsupportedOperationError(BackendError):

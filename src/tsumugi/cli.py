@@ -105,6 +105,7 @@ def create_bridge_backend(config: BridgeConfig) -> AgentBackend | None:
             workspaces=dict(config.workspaces),
             state_dir=config.state_dir,
             protected_paths=(*orca.protected_paths, config.socket.parent),
+            allow_shell=orca.allow_shell,
         )
     )
 
