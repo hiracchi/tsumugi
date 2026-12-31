@@ -263,20 +263,16 @@ def test_missing_bridge_token_env_fails_only_when_enabled(tmp_path: Path) -> Non
     assert "T_HUB_TOKEN" not in loaded_disabled.env
 
 
-def test_warning_when_hub_enabled(tmp_path: Path) -> None:
+def test_no_warning_when_hub_enabled(tmp_path: Path) -> None:
     data = minimal()
     data["hub"] = valid_hub()
     cfg = TsumugiConfig.model_validate(data)
-    warns = collect_warnings(cfg)
-    hub_warns = [w for w in warns if "Hub" in w]
-    assert len(hub_warns) == 1
-    assert "まだ実装されていない" in hub_warns[0]
-    assert "開始できません" in hub_warns[0]
+    assert not any("Hub" in w for w in collect_warnings(cfg))
 
     loaded = load_config(write(tmp_path, data), ENV_WITH_HUB)
-    assert sum("Hub" in w for w in loaded.warnings) == 1
+    assert not any("Hub" in w for w in loaded.warnings)
 
-    # 無効時や節なしのときは警告を出さない
+    # 無効時や節なしのときも警告を出さない
     data["hub"]["enabled"] = False
     assert not any("Hub" in w for w in collect_warnings(TsumugiConfig.model_validate(data)))
     assert not any("Hub" in w for w in collect_warnings(TsumugiConfig.model_validate(minimal())))

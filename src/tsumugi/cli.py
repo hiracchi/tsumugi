@@ -141,7 +141,7 @@ def _hub_bridge(path: Path, *, check: bool = False) -> int:
         loaded = replace(loaded, config=config.model_copy(update={"orca": orca}))
     backend = create_bridge_backend(loaded.config)
     if backend is None:
-        print("エラー: まだ接続先がないため、hub-bridge は起動できません", file=sys.stderr)
+        print("エラー: 設定に orca の節がないため、hub-bridge は起動できません", file=sys.stderr)
         return 1
     return asyncio.run(run_bridge(loaded, backend))
 

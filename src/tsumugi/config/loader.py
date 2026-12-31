@@ -124,11 +124,6 @@ def collect_warnings(config: TsumugiConfig) -> list[str]:
                 f"MCP サーバー {name!r} のバージョンが固定されていません({server.command} は"
                 "実行時にダウンロードします。Docker イメージにはありません)"
             )
-    if config.hub is not None and config.hub.enabled:
-        warnings.append(
-            "hub.enabled: true ですが、Hub の接続先(Orca)はまだ実装されていないため、"
-            "セッションは開始できません"
-        )
     return warnings
 
 
