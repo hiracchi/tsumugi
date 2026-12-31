@@ -948,7 +948,7 @@ def test_cli_refuses_without_a_backend(
     path = write_config(site, site.data())
     assert cli.main(["hub-bridge", "--config", str(path)]) == 1
     err = capsys.readouterr().err
-    assert "まだ接続先がない" in err
+    assert "orca の節がない" in err
     assert TOKEN not in err
     assert not site.socket.exists()
     monkeypatch.setenv("T_BRIDGE", "MARKER-SHORT")
