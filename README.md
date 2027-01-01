@@ -100,11 +100,10 @@ export PATH="$PATH:$PWD/mcp-servers/node/node_modules/.bin:$PWD/mcp-servers/pyth
 
 2026-12-31 以降に行う更新:
 
-- npm の `minimatch`(11.0.18)と `@isaacs/nonrecursive-glob-match`(1.1.9)は、GHSA-69rp-mmxg-f33g
-  (medium、メモリの保持)の対象です。修正版の公開当日だったので、古い版にしています。影響は、使わなければ
-  止まるユーザー別の子プロセス(filesystem)に限られます。修正版(11.0.23、1.1.11)が公開から 7 日たつ
-  2027-01-01 09:36(JST)以降に、`npm update minimatch @isaacs/nonrecursive-glob-match --package-lock-only`
-  で上げてください。
+- npm の `minimatch`(11.0.25)と `@isaacs/nonrecursive-glob-match`(1.1.13)は、lockfile で固定しています。
+  公開から 7 日未満だったので、この 2 つだけ例外にしました。修正版が公開から 7 日たつ 2027-01-02 06:29(JST)
+  より前に `mcp-servers/node` の lockfile を作り直すと古い版に戻りうるので、作り直さないでください。
+  作り直したら `minimatch` が 11.0.25 以上か確かめてください。
 - `pygments` は本体の `uv.lock`(開発用の依存)と `mcp-servers/python/uv.lock` の両方で 2.21.0 です。
   ReDoS の修正が入った 2.21.1 は公開から 7 日未満だったので見送りました(advisory はなく、リリースノートによる)。
   両方で `uv lock --upgrade-package pygments` を実行して上げてください。
