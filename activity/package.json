@@ -9,5 +9,10 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "@discord/embedded-app-sdk": {
+      "zod": "4.6.6"
+    }
   }
 }

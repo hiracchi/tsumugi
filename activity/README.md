@@ -33,6 +33,8 @@ HTML / CSS / JS / `_headers` / `THIRD_PARTY_LICENSES.txt` を `ZIP_DEFLATED` で
 映像の取得元は `video-source.js` (`window.resolveClipUrl`) の 1 か所にまとめている。
 1 ファイル版(`window.ACTIVITY_CLIPS` がある)以外では、開いた人が自分のパソコンから選んだ動画をブラウザ内で再生でき、映像が無い場合でも状態の表示・切り替えや完了から待機への戻りはそのまま動く。
 
+`package.json` の `overrides` は GHSA-mrhx-c7xc-m3w5 のためのものです。SDK 2.5.0 は zod `^3.9.8` を要求しますが、実行時に使われるのは SDK 同梱の zod のコピー(`output/lib/zod`)で、npm の zod は bundle に入りません。同梱のコピーは overrides では直らないため、SDK を上げるときは overrides が要らなくなったかを確認してください。
+
 ## 手元の動画を選んで映す
 
 選んだ動画はブラウザの中だけで使い、外部へは送信しない。
