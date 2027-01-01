@@ -342,17 +342,18 @@ wheels = [
 
 [[package]]
 name = "duckduckgo-mcp-server"
-version = "0.7.0"
+version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "httpcore" },
     { name = "httpx" },
     { name = "mcp", extra = ["cli"] },
+    { name = "pypdf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cb/04/dba5b95a20b3d3c9dfc50c68e8c6571ca108e86f91bae7b8d56c9dbda284/duckduckgo_mcp_server-0.7.0.tar.gz", hash = "sha256:5e387d2747c3dc57fc65d874d8bf8ff958845df3828d9de4274197586e759e18", size = 106524, upload-time = "2026-09-04T18:32:21.63Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/31/7c/4f1055809a0cae496f2a6644c38e3f391a8e5c03805e0fa28fee1373bac8/duckduckgo_mcp_server-0.8.0.tar.gz", hash = "sha256:4bc386d7269e22e8208700a9b67f98c4103479630f328c681132186d628ba43e", size = 117945, upload-time = "2026-12-23T19:04:20.434Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/a0/311135b8e69edb68be846ae9bb4656f2545952aef0ca26729e56e822e12e/duckduckgo_mcp_server-0.7.0-py3-none-any.whl", hash = "sha256:2f676339f888971f33c6ebcc9952a307de066dc57fd8a6df23c7f3eb1ce74ba7", size = 44410, upload-time = "2026-09-04T18:32:20.447Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/db/c0834e77a7214c49c9efa36877dbb5c4393e6d338829a5d55f802c5bea26/duckduckgo_mcp_server-0.8.0-py3-none-any.whl", hash = "sha256:d7875b1affa84f50718135ad9da728b45c4eac701f37020fbbc9240ef7a0f7db", size = 53241, upload-time = "2026-12-23T19:04:19.203Z" },
 ]
 
 [[package]]
@@ -845,6 +846,15 @@ crypto = [
 ]
 
 [[package]]
+name = "pypdf"
+version = "7.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/eb/29d0fc2724ebf0d78be78e6d3f48b2eb3bb44440136b666a0becc2ce99b9/pypdf-7.4.2.tar.gz", hash = "sha256:f1051628b0743fbbb547b7d2a2cfac8a66dafd038605502b8a0f5fd815ce9f59", size = 7301874, upload-time = "2026-12-19T09:25:11.256Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl", hash = "sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7", size = 441183, upload-time = "2026-12-19T09:25:08.781Z" },
+]
+
+[[package]]
 name = "pyperclip"
 version = "1.11.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1070,7 +1080,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "duckduckgo-mcp-server", specifier = "==0.7.0" },
+    { name = "duckduckgo-mcp-server", specifier = "==0.8.0" },
     { name = "wikipedia-mcp", specifier = "==2.0.1" },
 ]
 
